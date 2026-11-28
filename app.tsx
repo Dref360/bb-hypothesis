@@ -5,7 +5,7 @@
 // - the Experiments board, a sidebar panel with one column per stage;
 // - a "Hypothesis" section in each experiment thread's context card;
 // - a small `#305 · 32m/4h` badge on experiment threads in the thread list.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type * as React from "react";
 import type { FormEvent, ReactNode } from "react";
 import {
@@ -353,8 +353,17 @@ function NewHypothesisDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   );
 }
 
+/** While the board is open, re-read every minute so changes made on GitHub show up. */
+const BOARD_POLL_MS = 60_000;
+
 function ExperimentsBoard() {
-  const { data: board, error, isLoading } = useBoard();
+  const { data: board, error, isLoading, refetch } = useBoard();
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refetch();
+    }, BOARD_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [refetch]);
   const action = useAction();
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState("");

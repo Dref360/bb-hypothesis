@@ -103,7 +103,7 @@ export function fakeGithub(overrides: Partial<FakeState> = {}) {
       if (args[0] === "issue" && args[1] === "view" && args.includes(".state")) return ok(`${state.issueState}\n`);
       if (args[0] === "issue" && args[1] === "view") {
         return ok(JSON.stringify({
-          number: 7, title: "[H] More MC iterations improve F1", body: state.body, state: "OPEN",
+          number: Number(args[2]) || 7, title: "[H] More MC iterations improve F1", body: state.body, state: "OPEN",
           url: "https://github.com/baal-org/baal/issues/7", author: { login: state.author },
           labels: [...state.labels].map((name) => ({ name })), comments: state.comments,
         }));

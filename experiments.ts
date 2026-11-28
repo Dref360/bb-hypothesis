@@ -137,6 +137,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
   async function writeRecord(record: ClaimRecord): Promise<void> {
     await kv.set(threadKey(record.threadId), record);
     await kv.set(issueKey(record.repo, record.issue), record.threadId);
+    touchIssue(record.issue);
     const { threadId, hostId: _host, projectId: _project, ...meta } = record;
     await bb.sdk.threads.updatePluginMetadata({ threadId, set: meta }).catch((error: unknown) => {
       bb.log.warn(`could not mirror metadata to ${threadId}: ${(error as Error).message}`);
@@ -147,6 +148,13 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
   // The board's GitHub view is cached briefly; any change we make drops it.
   let boardCache: { at: number; board: Board } | null = null;
   const BOARD_TTL_MS = 30_000;
+  // GitHub's issue list lags a few seconds behind writes, so an issue the
+  // plugin just created or relabelled is re-read by number for a while.
+  const RECENT_ISSUE_MS = 3 * 60_000;
+  const recentIssues = new Map<number, number>();
+  function touchIssue(issue: number): void {
+    recentIssues.set(issue, Date.now() + RECENT_ISSUE_MS);
+  }
   function invalidateBoard(threadId?: string): void {
     boardCache = null;
     bb.rpc.experimental_invalidate(["board", ...(threadId ? [`thread:${threadId}`] : [])]);
@@ -1036,8 +1044,28 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       cwd: target.path,
     });
     if (listed.exitCode !== 0) return empty(`gh issue list failed: ${listed.stderr.trim().split("\n")[0]}`, true, repo);
+    const issues = boardIssueSchema.parse(JSON.parse(listed.stdout));
+    const now = Date.now();
+    for (const [number, until] of recentIssues) {
+      if (until < now) {
+        recentIssues.delete(number);
+        continue;
+      }
+      const viewed = await deps.exec({
+        tool: "gh",
+        args: ["issue", "view", String(number), "--repo", repo, "--json", "number,title,state,url,author,labels,body"],
+        cwd: target.path,
+      });
+      if (viewed.exitCode !== 0) continue;
+      const fresh = boardIssueSchema.element.safeParse(JSON.parse(viewed.stdout));
+      if (!fresh.success) continue;
+      const index = issues.findIndex((issue) => issue.number === number);
+      const isHypothesis = fresh.data.labels.some((label) => label.name === "hypothesis");
+      if (index >= 0) issues.splice(index, 1, ...(isHypothesis ? [fresh.data] : []));
+      else if (isHypothesis) issues.push(fresh.data);
+    }
     const records = (await allRecords()).filter((record) => record.repo === repo);
-    const cards = buildCards(boardIssueSchema.parse(JSON.parse(listed.stdout)), records, Date.now());
+    const cards = buildCards(issues, records, Date.now());
     const { gpus } = await resolveGpus(await options.repoDeps(target));
     const running = records.filter((record) => record.status === "running");
     const board: Board = {
@@ -1102,6 +1130,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       const repo = await githubRepo(deps, target.path);
       const result = await deps.exec({ tool: "gh", args: ["issue", "edit", String(issue), "--repo", repo, "--add-label", "approved"], cwd: target.path });
       if (result.exitCode !== 0) rpcError(`Could not approve #${issue}: ${result.stderr.trim().split("\n")[0]}`);
+      touchIssue(issue);
       invalidateBoard();
       return { ok: true as const, message: `Approved #${issue}.` };
     },
@@ -1113,6 +1142,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
     },
     release: async ({ issue, reason }) => {
       const target = await options.resolveTarget(undefined, {});
+      touchIssue(issue);
       const result = await releaseIssue(target, issue, reason ?? "Released from the Experiments board.").catch(rpcError);
       return { ok: true as const, message: result.message };
     },
@@ -1127,6 +1157,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
         cwd: target.path,
       });
       if (result.exitCode !== 0) rpcError(`Could not close #${issue}: ${result.stderr.trim().split("\n")[0]}`);
+      touchIssue(issue);
       invalidateBoard();
       void cleanupOnce(false, false).catch(() => undefined);
       return { ok: true as const, message: `Accepted #${issue}; its thread and worktree are being cleaned up.` };
@@ -1154,6 +1185,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       const url = result.stdout.trim().split("\n").at(-1) ?? "";
       const number = Number(/\/issues\/(\d+)/.exec(url)?.[1] ?? NaN);
       if (!Number.isFinite(number)) rpcError(`gh did not return an issue URL: ${url}`);
+      touchIssue(number);
       invalidateBoard();
       return { issue: number, url };
     },

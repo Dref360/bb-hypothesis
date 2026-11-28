@@ -81,6 +81,25 @@ describe("board RPC", () => {
     expect(parseIssueBody(github.state.created[0]?.body ?? "")).toMatchObject({ ok: true, spec: { successBar: "+1 pt on 3 seeds", budgetHours: 6, baseline: null } });
   });
 
+  it("shows a just-filed issue in To approve even while GitHub's list lags behind", async () => {
+    const { bb, harness, github } = setup();
+    dispose = () => harness.lifecycle.dispose();
+    await plugin(bb);
+    github.state.labels = new Set(["hypothesis"]); // what the new issue carries
+    const created = (await harness.behavior.callRpc("create_hypothesis", {
+      title: "Imbalanced data", hypothesis: "h", metric: "m", successBar: "s",
+    })) as { issue: number };
+    // `gh issue list` (github.state.listed) does not include #401 yet.
+    const board = (await harness.behavior.callRpc("board", { refresh: false })) as { cards: { issue: number; column: string }[] };
+    expect(board.cards.find((card) => card.issue === created.issue)?.column).toBe("to-approve");
+
+    // Approving it moves it to Queued at once, still without the list catching up.
+    github.state.labels.add("approved");
+    await harness.behavior.callRpc("approve", { issue: created.issue });
+    const after = (await harness.behavior.callRpc("board", { refresh: false })) as { cards: { issue: number; column: string }[] };
+    expect(after.cards.find((card) => card.issue === created.issue)?.column).toBe("queued");
+  });
+
   it("accept closes the issue with a note, which lets cleanup run", async () => {
     const { bb, harness, github } = setup();
     dispose = () => harness.lifecycle.dispose();
