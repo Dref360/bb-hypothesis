@@ -15,7 +15,11 @@
     "name": "Hypothesis [Experimental]",
     "description": "Turn pre-registered GitHub issues into agent-run experiments with a locked success bar, protected evaluation, a GPU-hour budget, and a verdict on every issue.",
     "branding": {
-      "icon": "FlaskConical"
+      "icon": "./icons/flask.svg",
+      "experimental_icons": {
+        "flask": "./icons/flask.svg",
+        "chip": "./icons/chip.svg"
+      }
     },
     "server": "./server.ts",
     "host": "./host.ts",

@@ -200,7 +200,7 @@ function IssueCard({ card, freeGpu, action }: { card: Card; freeGpu: boolean; ac
         hint="Close the issue to accept the verdict; its thread and worktree are cleaned up"
         onClick={() => action.run(`accept#${card.issue}`, () => action.rpc.call("accept", { issue: card.issue }))}
       >
-        <Icon name="CheckCheck" /> Accept
+        <Icon name="CircleCheck" /> Accept
       </HintButton>,
     );
   }
@@ -216,7 +216,7 @@ function IssueCard({ card, freeGpu, action }: { card: Card; freeGpu: boolean; ac
       {card.successBar ? <p className="line-clamp-3 text-xs text-muted-foreground">{card.successBar}</p> : null}
       {card.specProblem ? (
         <p className="flex items-start gap-1 text-xs text-amber-600 dark:text-amber-400">
-          <Icon name="TriangleAlert" className="mt-0.5 size-3.5 shrink-0" />
+          <Icon name="AlertTriangle" className="mt-0.5 size-3.5 shrink-0" />
           {card.specProblem}
         </p>
       ) : null}
@@ -248,7 +248,7 @@ function GpuStrip({ board }: { board: Board }) {
             gpu.issue !== null ? "border-primary/40 bg-primary/10" : "text-muted-foreground",
           )}
         >
-          <Icon name="Cpu" className="size-3.5" />
+          <Icon name="hypothesis/chip" className="size-3.5" />
           {gpu.index}
           <span>{gpu.issue !== null ? `#${gpu.issue}` : "free"}</span>
         </span>
@@ -451,7 +451,7 @@ function BoardHeader() {
         setRefreshing(false);
       }}
     >
-      <Icon name="RefreshCw" className={cn(refreshing && "animate-spin")} /> Refresh
+      <Icon name="RotateCcw" className={cn(refreshing && "animate-spin")} /> Refresh
     </HintButton>
   );
 }
@@ -483,7 +483,7 @@ function HypothesisSection({ threadId }: ExperimentalThreadContextCardProps) {
   return (
     <>
       <ThreadContextCardRow
-        icon="FlaskConical"
+        icon="hypothesis/flask"
         label={`#${experiment.issue} ${experiment.title}`}
         title={experiment.url}
         trailing={<span className={VERDICT_STYLE[outcome]?.className}>{outcome}</span>}
@@ -495,7 +495,7 @@ function HypothesisSection({ threadId }: ExperimentalThreadContextCardProps) {
         label={`${hours(experiment.usedHours)} of ${experiment.budgetHours}h used`}
         trailing={experiment.activeRuns > 0 ? `${experiment.activeRuns} running` : `${experiment.totalRuns} runs`}
       />
-      {experiment.gpu !== null && experiment.status === "running" ? <ThreadContextCardRow icon="Cpu" label={`GPU ${experiment.gpu}`} /> : null}
+      {experiment.gpu !== null && experiment.status === "running" ? <ThreadContextCardRow icon="hypothesis/chip" label={`GPU ${experiment.gpu}`} /> : null}
       {experiment.environment && !experiment.environment.endsWith(": ready") ? <ThreadContextCardRow icon="Package" label={experiment.environment} /> : null}
       {experiment.pushedBranch ? <ThreadContextCardRow icon="GitBranch" label={experiment.pushedBranch} /> : null}
     </>
@@ -525,7 +525,7 @@ export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "experiments",
     title: "Experiments",
-    icon: "FlaskConical",
+    icon: "hypothesis/flask",
     path: "experiments",
     component: ExperimentsBoard,
     headerContent: BoardHeader,
