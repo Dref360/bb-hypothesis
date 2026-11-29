@@ -73,6 +73,8 @@ export interface ExperimentSettings {
   model: string;
   permissionMode: "auto" | "accept-edits" | "full";
   autoClaim: boolean;
+  /** Runs that may be active at once on one GPU slot, across all experiments. */
+  maxRunsPerGpu: number;
   envMode: EnvMode;
   /** Shared environment directory; empty means `<repo>/.venv`. */
   sharedEnvDir: string;
@@ -571,6 +573,23 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
           return toolError(`Budget exhausted (${formatHours(used)} of ${record.budgetHours}h). Report now with hypothesis_report.`);
         }
         if (record.runs.length >= MAX_RUNS_PER_ISSUE) return toolError(`This issue already launched ${MAX_RUNS_PER_ISSUE} runs, the limit.`);
+        if (record.gpu !== null) {
+          const { maxRunsPerGpu } = await options.experimentSettings();
+          // Every running experiment on this GPU counts, this one included.
+          const onGpu = [
+            ...activeRuns(record),
+            ...(await allRecords())
+              .filter((other) => other.threadId !== record.threadId && other.status === "running" && other.gpu === record.gpu)
+              .flatMap((other) => activeRuns(other)),
+          ];
+          if (onGpu.length >= maxRunsPerGpu) {
+            if (record !== current) await writeRecord(record);
+            return toolError(
+              `GPU ${record.gpu} is busy: ${onGpu.map((run) => run.runId).join(", ")} ${onGpu.length === 1 ? "is" : "are"} running, and only ${maxRunsPerGpu} run${maxRunsPerGpu === 1 ? "" : "s"} may share a GPU. ` +
+                "Launch this run after one finishes: end your turn and you will be messaged when it does (or check hypothesis_runs). Stop a run with hypothesis_stop_run if it is no longer needed.",
+            );
+          }
+        }
         const template = params.kind === "eval" ? record.evalCmd : record.trainCmd;
         if (!template) return toolError(params.kind === "eval" ? "RESEARCH.md has no eval_cmd; evaluation happens inside train_cmd." : "RESEARCH.md has no train_cmd.");
         const worktree = await worktreeOf(threadId, signal);
@@ -808,7 +827,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       dryRun,
     }).catch(toCliError);
     const meta = plan.metadata;
-    const prompt = experimentPrompt(meta, plan.research.body);
+    const prompt = experimentPrompt(meta, plan.research.body, { maxRunsPerGpu: settings.maxRunsPerGpu });
     const summary = [
       `#${meta.issue} ${meta.title}`,
       `  author       ${meta.author.login}${meta.author.coAuthor ? ` (co-author: ${meta.author.coAuthor})` : ""}`,

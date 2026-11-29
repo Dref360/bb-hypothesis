@@ -29,6 +29,8 @@ describe("run host (real processes)", () => {
     expect(info).toMatchObject({ state: "exited", exitCode: 3 });
     expect(info?.endedAt).toBeGreaterThanOrEqual(info?.startedAt ?? Infinity);
     expect(await readFile(logPath, "utf8")).toBe("$(id) ; `x` 0\n");
+    // The exit file can land before the process exit event is handled.
+    await until(async () => active, (counts) => counts.length === 2);
     expect(active).toEqual([1, 0]);
   });
 

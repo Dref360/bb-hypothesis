@@ -99,6 +99,8 @@ describe("claim", () => {
     expect(prompt).toContain("on GPU 0");
     expect(prompt).toContain("hypothesis_run");
     expect(prompt).toContain("8 experiment-hours");
+    expect(prompt).toContain("**One run at a time** on your GPU");
+    expect(experimentPrompt(meta, "x", { maxRunsPerGpu: 3 })).toContain("At most **3 runs at once** on your GPU");
     expect(prompt).toContain("`tests/**`");
     expect(prompt).toContain("hypothesis_report");
     expect(prompt).toContain("RESEARCH BODY");

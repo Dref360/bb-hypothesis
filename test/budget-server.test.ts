@@ -11,7 +11,7 @@ const project = {
 
 interface FakeRun { state: "running" | "exited" | "killed" | "lost"; exitCode: number | null; startedAt: number; endedAt: number | null }
 
-function setup(overrides = {}, settings: Record<string, string | boolean> = {}) {
+function setup(overrides = {}, settings: Record<string, string | boolean | number> = {}) {
   const github = fakeGithub(overrides);
   const runs = new Map<string, FakeRun>();
   const started: { runId: string; argv: string[]; env: Record<string, string>; cwd: string }[] = [];
@@ -96,7 +96,7 @@ describe("runs and budget", () => {
   });
 
   it("warns at 75% and 90% once each, then stops runs and refuses new ones at 100%", async () => {
-    const { bb, harness, sent, killed, clock } = setup();
+    const { bb, harness, sent, killed, clock } = setup({}, { maxRunsPerGpu: 2 }); // two runs at once spend budget fast
     dispose = () => harness.lifecycle.dispose();
     await plugin(bb);
     await harness.behavior.runCli(["claim", "7"]);
@@ -119,6 +119,31 @@ describe("runs and budget", () => {
 
     const status = await harness.behavior.runCli(["status"]);
     expect(status.stdout).toMatch(/8\.2h\/8h\s+0 active/);
+  });
+
+  it("allows one run at a time on the GPU by default, and the next once it finishes", async () => {
+    const { bb, harness, runs, started } = setup();
+    dispose = () => harness.lifecycle.dispose();
+    await plugin(bb);
+    await harness.behavior.runCli(["claim", "7"]);
+    await harness.behavior.callAgentTool("hypothesis_run", { name: "seed0", args: ["x.py"] }, { threadId: "thr_1" });
+    const refused = await harness.behavior.callAgentTool("hypothesis_run", { name: "seed1", args: ["x.py"] }, { threadId: "thr_1" });
+    expect(text(refused)).toMatch(/GPU 0 is busy: i7-001-seed0 is running, and only 1 run may share a GPU/);
+    expect(started).toHaveLength(1);
+
+    runs.set("i7-001-seed0", { ...runs.get("i7-001-seed0")!, state: "exited", exitCode: 0, endedAt: Date.now() });
+    const next = await harness.behavior.callAgentTool("hypothesis_run", { name: "seed1", args: ["x.py"] }, { threadId: "thr_1" });
+    expect(text(next)).toMatch(/Started i7-002-seed1/);
+    expect(started).toHaveLength(2);
+  });
+
+  it("raising maxRunsPerGpu lets runs share the GPU up to the limit", async () => {
+    const { bb, harness, started } = setup({}, { maxRunsPerGpu: 2 });
+    dispose = () => harness.lifecycle.dispose();
+    await plugin(bb);
+    await harness.behavior.runCli(["claim", "7"]);
+    for (const name of ["a", "b", "c"]) await harness.behavior.callAgentTool("hypothesis_run", { name, args: ["x.py"] }, { threadId: "thr_1" });
+    expect(started.map((run) => run.runId)).toEqual(["i7-001-a", "i7-002-b"]);
   });
 
   it("report stops live runs and posts the plugin's run table and budget", async () => {

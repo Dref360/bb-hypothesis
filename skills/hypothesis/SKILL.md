@@ -41,6 +41,7 @@ Every command accepts `--project <project-id>` to target a project other than th
 - `bb plugin config hypothesis set gpus "0,1"`: GPU device indices, one experiment per GPU. Leave it empty to auto-detect with `nvidia-smi`.
 - `bb plugin config hypothesis set baseBranch <branch>`: the branch experiment worktrees start from and `RESEARCH.md` is read from. Empty means the repo's default branch.
 - `envMode`: `shared` (default: build one environment and reuse it) or `per-worktree` (each experiment builds its own, isolated but slower and larger). `sharedEnvDir`: where the shared environment lives (empty: `<repo>/.venv`).
+- `maxRunsPerGpu` (default 1): runs allowed at once on one GPU, across all experiments. `hypothesis_run` refuses beyond it and tells the agent to launch the next run when it is messaged that one finished.
 - `autoClaim` (default off): claim approved issues automatically every 5 minutes.
 - `model` (empty: project default) and `permissionMode` (`auto`, `accept-edits` or `full`; default `auto`) for the Claude Code experiment threads.
 - `gh` must be logged in (`gh auth login`) on the machine that holds the repo. Everything the plugin does on GitHub appears under that account.

@@ -81,6 +81,12 @@ export default async function plugin(bb: BbPluginApi) {
       label: "Claim approved hypothesis issues automatically every 5 minutes",
       default: false,
     },
+    maxRunsPerGpu: {
+      type: "number",
+      label: "Experiment runs allowed at once on one GPU",
+      experimental_schema: z.number().int().min(1).max(8),
+      default: 1,
+    },
     envMode: {
       type: "select",
       label: "Experiment environment: one shared, or one per worktree",
@@ -193,12 +199,13 @@ export default async function plugin(bb: BbPluginApi) {
     resolveTarget,
     repoDeps,
     async experimentSettings() {
-      const { baseBranch, model, permissionMode, autoClaim, envMode, sharedEnvDir } = await settings.get();
+      const { baseBranch, model, permissionMode, autoClaim, maxRunsPerGpu, envMode, sharedEnvDir } = await settings.get();
       return {
         baseBranch,
         model,
         permissionMode: permissionMode as "auto" | "accept-edits" | "full",
         autoClaim,
+        maxRunsPerGpu,
         envMode: envMode as "shared" | "per-worktree",
         sharedEnvDir,
       };
