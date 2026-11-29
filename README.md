@@ -29,15 +29,39 @@ What the plugin enforces, rather than asks for:
 - `app.tsx`, `rpc-contract.ts`, `components/`: the frontend.
 - `lib/`: pure logic (parsing, budget, globs, environments, watchdog, board columns), unit-tested in `test/`.
 
+## Install
+
+From GitHub (bb installs the dependencies and builds the plugin itself):
+
+```sh
+bb plugin install https://github.com/Dref360/bb-hypothesis
+```
+
+From a local clone, install the dependencies first. A path install builds from the folder as it is, and a fresh clone has no `node_modules/`:
+
+```sh
+git clone https://github.com/Dref360/bb-hypothesis && cd bb-hypothesis
+npm install --include=dev
+bb plugin install .
+```
+
+Then point it at the research repo and check everything:
+
+```sh
+bb plugin config hypothesis set project <project-id>
+bb plugin config hypothesis set baseBranch <branch-with-RESEARCH.md>   # empty: the default branch
+bb hypothesis doctor
+bb hypothesis init      # only for a repo that has no issue template, labels or RESEARCH.md yet
+```
+
+Requirements on the research machine: `git`, the GitHub CLI logged in (`gh auth login`), NVIDIA drivers for GPU slots, and whatever `RESEARCH.md`'s `setup` uses (e.g. `uv`). Everything the plugin does on GitHub appears under the `gh` account.
+
+`bb plugin remove hypothesis` deletes the plugin's settings and schedules but keeps its claim records, so reinstalling only needs the `config` lines again.
+
 ## Develop
 
 ```sh
 npm install --include=dev
-npm run typecheck && npm test
-bb plugin install .
-bb plugin config hypothesis set project <project-id>
-bb hypothesis doctor
-bb hypothesis init
+npx tsc && npx vitest run
+bb plugin build && bb plugin reload hypothesis
 ```
-
-Requirements on the research machine: `git`, the GitHub CLI logged in (`gh auth login`), and NVIDIA drivers for GPU slots. Everything the plugin does on GitHub appears under the `gh` account.
