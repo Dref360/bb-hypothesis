@@ -107,7 +107,7 @@ describe("doctor", () => {
 
   it("uses the gpus setting and fails without GPUs", async () => {
     const pinned = await runDoctor(fakeRepo({ gpuSetting: "1" }).deps);
-    expect(pinned.gpus).toEqual([{ index: 1, name: "NVIDIA RTX 4090" }]);
+    expect(pinned.gpus).toEqual([{ index: 1, name: "NVIDIA RTX 4090", uuid: null }]);
 
     const none = await runDoctor(
       fakeRepo({ handlers: { "nvidia-smi": () => ({ exitCode: null, notFound: true }) } }).deps,

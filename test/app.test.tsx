@@ -8,7 +8,7 @@ const app = await loadPluginApp(() => import("../app.tsx"));
 
 const card = (issue: number, column: Board["cards"][number]["column"], extra: Partial<Board["cards"][number]> = {}) => ({
   issue, title: `Idea ${issue}`, url: `https://github.com/baal-org/baal/issues/${issue}`, author: "Dref360", state: "open" as const, column,
-  verdict: null, closedBy: null, specProblem: null, successBar: `bar ${issue}`, threadId: null, gpu: null, budgetHours: 4, usedHours: null,
+  verdict: null, closedBy: null, specProblem: null, successBar: `bar ${issue}`, threadId: null, gpu: null, machine: null, budgetHours: 4, usedHours: null,
   activeRuns: 0, totalRuns: 0, commentUrl: null, ...extra,
 });
 
@@ -17,7 +17,7 @@ const board: Board = {
   repo: "baal-org/baal",
   error: null,
   autoClaim: false,
-  gpus: [{ index: 0, name: "RTX 5070 Ti", issue: 306 }],
+  gpus: [{ index: 0, name: "RTX 5070 Ti", issue: 306, machines: ["cachyos"] }],
   cards: [
     card(307, "to-approve"),
     card(308, "queued"),

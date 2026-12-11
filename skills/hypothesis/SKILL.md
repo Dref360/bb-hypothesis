@@ -31,9 +31,14 @@ Claim issues by hand with `bb hypothesis claim`, or turn on `autoClaim` to have 
 | `bb hypothesis env [--build] [--rebuild]` | Show the experiment environment. In shared mode, `--build` starts building it if missing or failed and `--rebuild` re-runs every setup step. In per-worktree mode, lists each running experiment's build. |
 | `bb hypothesis ledger [query] [--verdict <v>] [--all]` | Search hypotheses that already have a verdict, open or closed: verdict, success bar, link. Run it before filing a new hypothesis. |
 | `bb hypothesis cleanup [--dry-run] [--include-released]` | Archive the thread and remove the worktree of every reported experiment whose issue a human has closed (also runs every 10 minutes). Released claims hold unpushed work, so they are only removed with `--include-released`. |
+| `bb hypothesis machines` | List every machine with a checkout of the research repo: connection, GPUs and the issue holding each, GitHub login, base branch. |
 | `bb hypothesis status [--all]` | List experiments with their status or verdict, GPU, budget used, active runs and thread. |
 
 Every command accepts `--project <project-id>` to target a project other than the configured one.
+
+## Machines
+
+Experiments can run on any connected bb machine with a checkout of the research repo. Add one with `bb project source add <project> --machine <name> --clone` (enroll the machine first with `bb machine create --provider manual`). A claim takes the first free GPU across machines, default checkout first; label an issue `runs-on:<machine>` to pin it to one machine. GPUs are identified by their `nvidia-smi` UUID, so a card visible from two machines (a container on the same host) is used once. Each machine needs Claude Code signed in, `gh` logged in with push access, `uv` (for `setup`), and the base branch in its checkout; `bb hypothesis machines` checks the last three. The `gpus` setting applies to the default checkout only; other machines auto-detect.
 
 ## Configuration
 

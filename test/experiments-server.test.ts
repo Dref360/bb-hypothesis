@@ -58,7 +58,8 @@ describe("experiments", () => {
     const result = await harness.behavior.runCli(["claim", "7", "--dry-run"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toMatch(/bb\/hypothesis-setup @ ba5e5ha123/);
-    expect(result.stdout).toMatch(/budget\s+8h · seeds 3 · GPU 0/);
+    expect(result.stdout).toMatch(/machine\s+host_gpu · GPU 0 \(NVIDIA GeForce RTX 5070 Ti\)/);
+    expect(result.stdout).toMatch(/budget\s+8h · seeds 3/);
     expect(github.state.comments).toEqual([]);
     expect(spawned).toEqual([]);
   });

@@ -3,6 +3,8 @@
 export interface GpuSlot {
   index: number;
   name: string | null;
+  /** The card's hardware id (`GPU-…`): the same physical card seen from two machines has the same uuid. */
+  uuid?: string | null;
 }
 
 /**
@@ -26,13 +28,15 @@ export function parseGpuSetting(value: string): number[] | null | string {
   return out;
 }
 
-/** Output of `nvidia-smi --query-gpu=index,name --format=csv,noheader`. */
+/** Output of `nvidia-smi --query-gpu=index,uuid,name --format=csv,noheader` (the uuid column is optional). */
 export function parseNvidiaSmi(stdout: string): GpuSlot[] {
   const slots: GpuSlot[] = [];
   for (const line of stdout.split(/\r?\n/)) {
-    const match = /^\s*(\d+)\s*,\s*(.*?)\s*$/.exec(line);
-    if (match === null) continue;
-    slots.push({ index: Number(match[1]), name: match[2] || null });
+    const parts = line.split(",").map((part) => part.trim());
+    if (parts.length < 2 || !/^\d+$/.test(parts[0] ?? "")) continue;
+    const hasUuid = /^GPU-/i.test(parts[1] ?? "");
+    const name = parts.slice(hasUuid ? 2 : 1).join(", ").trim();
+    slots.push({ index: Number(parts[0]), name: name || null, uuid: hasUuid ? (parts[1] as string) : null });
   }
   return slots;
 }

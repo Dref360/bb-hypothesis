@@ -20,6 +20,8 @@ export const cardSchema = z.object({
   successBar: z.string().nullable(),
   threadId: z.string().nullable(),
   gpu: z.number().nullable(),
+  /** Machine the experiment runs on, when it is claimed. */
+  machine: z.string().nullable().default(null),
   budgetHours: z.number().nullable(),
   usedHours: z.number().nullable(),
   activeRuns: z.number(),
@@ -33,7 +35,15 @@ export const boardSchema = z.object({
   repo: z.string().nullable(),
   error: z.string().nullable(),
   autoClaim: z.boolean(),
-  gpus: z.array(z.object({ index: z.number(), name: z.string().nullable(), issue: z.number().nullable() })),
+  /** One entry per physical GPU; `machines` lists every machine that can reach it. */
+  gpus: z.array(
+    z.object({
+      index: z.number(),
+      name: z.string().nullable(),
+      issue: z.number().nullable(),
+      machines: z.array(z.string()).default([]),
+    }),
+  ),
   cards: z.array(cardSchema),
   fetchedAt: z.number(),
 });

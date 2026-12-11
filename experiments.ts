@@ -51,6 +51,7 @@ import {
 } from "./lib/experiment.ts";
 import { parseGithubRemote } from "./lib/parse.ts";
 import { failureExpired, newlyEnded, onIdle } from "./lib/watchdog.ts";
+import { buildSlots, pickSlot, preferredMachine, slotKey, type Slot, type Source } from "./lib/slots.ts";
 import { issueBodyFrom, parseIssueBody } from "./lib/issue.ts";
 import { buildCards } from "./lib/board.ts";
 import { rpcContract, type Board, type ThreadExperiment } from "./rpc-contract.ts";
@@ -84,6 +85,7 @@ export interface ExperimentSurfaceOptions {
   bb: BbPluginApi;
   host: HostClient;
   resolveTarget(project: string | undefined, ctx: PluginCliContext): Promise<RepoTarget>;
+  resolveSources(project: string | undefined, ctx: PluginCliContext): Promise<{ target: RepoTarget; sources: Source[] }>;
   repoDeps(target: RepoTarget, signal?: AbortSignal): Promise<RepoDeps>;
   experimentSettings(): Promise<ExperimentSettings>;
 }
@@ -117,6 +119,9 @@ function toolError(text: string) {
 }
 
 const activeRuns = (record: Pick<ClaimRecord, "runs">) => record.runs.filter((run) => run.state === "running");
+/** The physical GPU a claim holds; records from before multi-machine support use host + index. */
+const cardOf = (record: Pick<ClaimRecord, "gpuKey" | "hostId" | "gpu">): string | null =>
+  record.gpuKey ?? (record.gpu === null ? null : slotKey(record.hostId, record.gpu, null));
 
 export function registerExperiments(options: ExperimentSurfaceOptions): Record<string, PluginCliCommand> {
   const { bb, host } = options;
@@ -579,7 +584,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
           const onGpu = [
             ...activeRuns(record),
             ...(await allRecords())
-              .filter((other) => other.threadId !== record.threadId && other.status === "running" && other.gpu === record.gpu)
+              .filter((other) => other.threadId !== record.threadId && other.status === "running" && cardOf(other) === cardOf(record))
               .flatMap((other) => activeRuns(other)),
           ];
           if (onGpu.length >= maxRunsPerGpu) {
@@ -789,6 +794,28 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
     return baseBranch;
   }
 
+  /** GPU slots on every connected checkout. The gpus setting applies to the default checkout only. */
+  async function slotsFor(target: RepoTarget, sources: Source[], signal?: AbortSignal): Promise<Slot[]> {
+    const perSource = await Promise.all(
+      sources.map(async (source) => {
+        if (!source.connected) return { source, gpus: [] };
+        const deps = await options.repoDeps({ ...target, hostId: source.hostId, path: source.path }, signal);
+        const { gpus } = await resolveGpus(source.isDefault ? deps : { ...deps, gpuSetting: "" }).catch(() => ({ gpus: [] }));
+        return { source, gpus };
+      }),
+    );
+    return buildSlots(perSource);
+  }
+
+  async function busyCards(): Promise<Set<string>> {
+    return new Set(
+      (await allRecords())
+        .filter((record) => record.status === "running")
+        .map(cardOf)
+        .filter((key): key is string => key !== null),
+    );
+  }
+
   interface ClaimResult {
     summary: string[];
     warnings: string[];
@@ -808,39 +835,55 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       throw new PluginCliError(`#${number} is already running in thread ${existingRecord.threadId}.`, { code: "already_running", hint: `bb hypothesis release ${number}` });
     }
 
-    const { gpus } = await resolveGpus(await options.repoDeps(target, signal));
-    const busy = new Set((await allRecords()).filter((record) => record.status === "running").map((record) => record.gpu));
-    const free = gpus.find((gpu) => !busy.has(gpu.index));
-    if (gpus.length > 0 && free === undefined) {
-      throw new PluginCliError(`All ${gpus.length} GPU slot(s) are busy.`, { code: "gpus_busy", hint: "Wait for a running experiment to report, or `bb hypothesis release <issue>`." });
+    // Pick a GPU slot across every machine with a checkout; a `runs-on:<machine>` label restricts it.
+    const viewed = await deps.exec({ tool: "gh", args: ["issue", "view", String(number), "--repo", repo, "--json", "labels"], cwd: target.path });
+    const labelNames =
+      viewed.exitCode === 0
+        ? (z.object({ labels: z.array(z.object({ name: z.string() })) }).safeParse(JSON.parse(viewed.stdout || "{}")).data?.labels ?? []).map((label) => label.name)
+        : [];
+    const preferred = preferredMachine(labelNames);
+    const { sources } = await options.resolveSources(target.projectId, { signal });
+    const slots = await slotsFor(target, sources, signal);
+    const choice = pickSlot(slots, await busyCards(), preferred);
+    let slot: Slot | null = null;
+    if (choice.ok) {
+      slot = choice.slot;
+    } else if (choice.reason !== "no-gpus" || preferred !== null) {
+      const code = { "all-busy": "gpus_busy", "machine-busy": "machine_busy", "machine-unknown": "machine_unknown", "no-gpus": "machine_unknown" }[choice.reason];
+      throw new PluginCliError(choice.message, { code, hint: "Wait for a running experiment to report, or `bb hypothesis release <issue>`. `bb hypothesis machines` lists every machine and GPU." });
     }
+    // Without any GPU anywhere, the experiment runs on the default checkout with no GPU pinned.
+    const work = slot === null ? target : { ...target, hostId: slot.hostId, path: slot.path };
+    const workDeps = depsFor(work.hostId, signal);
+    const machine = slot?.machine ?? sources.find((source) => source.isDefault)?.machine ?? null;
 
     const baseBranch = await baseBranchFor(deps, repo, target);
 
-    const plan = await planClaim(deps, {
+    const plan = await planClaim(workDeps, {
       repo,
-      repoPath: target.path,
+      repoPath: work.path,
       issue: number,
       baseBranch,
-      gpu: free?.index ?? null,
+      gpu: slot?.gpu ?? null,
       requireApproval: true,
       dryRun,
     }).catch(toCliError);
-    const meta = plan.metadata;
+    const meta = { ...plan.metadata, machine, gpuKey: slot?.key ?? null };
     const prompt = experimentPrompt(meta, plan.research.body, { maxRunsPerGpu: settings.maxRunsPerGpu });
     const summary = [
       `#${meta.issue} ${meta.title}`,
       `  author       ${meta.author.login}${meta.author.coAuthor ? ` (co-author: ${meta.author.coAuthor})` : ""}`,
       `  success bar  ${meta.spec.successBar.split("\n")[0]}`,
       `  base         ${meta.baseBranch} @ ${meta.baseSha.slice(0, 10)}`,
-      `  budget       ${meta.budgetHours}h · seeds ${meta.seeds} · GPU ${meta.gpu ?? "none"}`,
+      `  machine      ${machine ?? "?"}${slot ? ` · GPU ${slot.gpu}${slot.name ? ` (${slot.name})` : ""}` : " · no GPU"}${preferred ? ` (runs-on:${preferred})` : ""}`,
+      `  budget       ${meta.budgetHours}h · seeds ${meta.seeds}`,
       `  runs         ${meta.trainCmd}${meta.wandbProject ? ` · W&B ${meta.wandbEntity ? `${meta.wandbEntity}/` : ""}${meta.wandbProject}` : ""}`,
       `  agent        claude-code${settings.model ? ` (${settings.model})` : ""} · permission ${settings.permissionMode}`,
       `  branch       ${experimentBranch(meta)} (on report)`,
     ];
     if (dryRun) return { summary, warnings: plan.warnings, metadata: meta, prompt, threadId: null };
 
-    await claimOnGithub(deps, target.path, meta).catch(toCliError);
+    await claimOnGithub(workDeps, work.path, meta).catch(toCliError);
     let threadId: string;
     try {
       const sectionId = await ensureSection();
@@ -848,7 +891,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
         projectId: target.projectId,
         environment: {
           type: "host",
-          hostId: target.hostId,
+          hostId: work.hostId,
           workspace: { type: "managed-worktree", baseBranch: { kind: "named", name: baseBranch } },
         },
         providerId: "claude-code",
@@ -861,10 +904,10 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       });
       threadId = thread.id;
     } catch (error) {
-      await releaseOnGithub(deps, target.path, meta, `Starting the experiment thread failed: ${(error as Error).message}`).catch(() => undefined);
+      await releaseOnGithub(workDeps, work.path, meta, `Starting the experiment thread failed: ${(error as Error).message}`).catch(() => undefined);
       throw new PluginCliError(`Claimed #${number} but could not start the thread, so the claim was released: ${(error as Error).message}`, { code: "spawn_failed" });
     }
-    await writeRecord({ ...meta, threadId, hostId: target.hostId, projectId: target.projectId });
+    await writeRecord({ ...meta, threadId, hostId: work.hostId, projectId: target.projectId });
     return { summary, warnings: plan.warnings, metadata: meta, prompt, threadId };
   }
 
@@ -914,7 +957,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
           result.stoppedBecause = (error as Error).message;
           break;
         }
-        if (code === "already_running" || code === "already_claimed" || code === "claim_lost") {
+        if (code === "already_running" || code === "already_claimed" || code === "claim_lost" || code === "machine_busy" || code === "machine_unknown") {
           result.skipped.push({ issue: issue.number, reason: (error as Error).message });
           continue;
         }
@@ -1085,14 +1128,29 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
     }
     const records = (await allRecords()).filter((record) => record.repo === repo);
     const cards = buildCards(issues, records, Date.now());
-    const { gpus } = await resolveGpus(await options.repoDeps(target));
+    const { sources } = await options.resolveSources(undefined, {});
+    const slots = await slotsFor(target, sources);
     const running = records.filter((record) => record.status === "running");
+    const cards_ = new Map<string, Board["gpus"][number]>();
+    for (const slot of slots) {
+      const entry = cards_.get(slot.key);
+      if (entry) {
+        if (!entry.machines.includes(slot.machine)) entry.machines.push(slot.machine);
+        continue;
+      }
+      cards_.set(slot.key, {
+        index: slot.gpu,
+        name: slot.name,
+        issue: running.find((record) => cardOf(record) === slot.key)?.issue ?? null,
+        machines: [slot.machine],
+      });
+    }
     const board: Board = {
       configured: true,
       repo,
       error: null,
       autoClaim: settings.autoClaim,
-      gpus: gpus.map((gpu) => ({ index: gpu.index, name: gpu.name, issue: running.find((record) => record.gpu === gpu.index)?.issue ?? null })),
+      gpus: [...cards_.values()],
       cards,
       fetchedAt: Date.now(),
     };
@@ -1403,6 +1461,49 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
           ...result.failed.map((item) => `failed #${item.issue}: ${item.reason}`),
         ];
         return { exitCode: result.failed.length > 0 ? 1 : 0, stdout: lines.length === 0 ? "Nothing to clean up." : lines.join("\n") };
+      },
+    }),
+
+    machines: cliCommand({
+      summary: "List the machines with a checkout of the research repo: connection, GPUs and who holds them, GitHub login, base branch",
+      description: "Experiments run on any connected machine that has a checkout (`bb project source add <project> --machine <name> --clone`). Label an issue `runs-on:<machine>` to pin it to one machine.",
+      options: { project: projectOption, json },
+      async run(input, ctx) {
+        const { target, sources } = await options.resolveSources(input.options.project, ctx);
+        const deps = depsFor(target.hostId, ctx.signal);
+        const repo = await githubRepo(deps, target.path);
+        const baseBranch = await baseBranchFor(deps, repo, target);
+        const slots = await slotsFor(target, sources, ctx.signal);
+        const holders = new Map(
+          (await allRecords()).filter((record) => record.status === "running").flatMap((record) => {
+            const card = cardOf(record);
+            return card === null ? [] : [[card, record] as const];
+          }),
+        );
+        const rows = await Promise.all(
+          sources.map(async (source) => {
+            const checks: Record<string, string> = {};
+            if (source.connected) {
+              const on = depsFor(source.hostId, ctx.signal);
+              const login = await on.exec({ tool: "gh", args: ["api", "user", "--jq", ".login"], cwd: source.path }).catch(() => null);
+              checks.github = login?.exitCode === 0 ? `logged in as ${login.stdout.trim()}` : "NOT logged in (run `gh auth login` there)";
+              const base = await on.exec({ tool: "git", args: ["rev-parse", "--verify", "--quiet", `${baseBranch}^{commit}`], cwd: source.path }).catch(() => null);
+              checks.base = base?.exitCode === 0 ? `${baseBranch} @ ${base.stdout.trim().slice(0, 10)}` : `${baseBranch} MISSING (git fetch origin ${baseBranch} && git branch --track ${baseBranch} origin/${baseBranch})`;
+            }
+            const gpus = slots
+              .filter((slot) => slot.hostId === source.hostId && slot.path === source.path)
+              .map((slot) => ({ gpu: slot.gpu, name: slot.name, key: slot.key, issue: holders.get(slot.key)?.issue ?? null, heldBy: holders.get(slot.key)?.machine ?? null }));
+            return { ...source, checks, gpus };
+          }),
+        );
+        if (input.options.json) return { exitCode: 0, stdout: JSON.stringify(rows) };
+        const lines = rows.flatMap((row) => [
+          `${row.machine.padEnd(16)} ${(row.connected ? "connected" : "OFFLINE").padEnd(10)} ${row.isDefault ? "(default) " : ""}${row.path}`,
+          ...row.gpus.map((gpu) => `  GPU ${gpu.gpu} ${gpu.name ?? ""}: ${gpu.issue === null ? "free" : `#${gpu.issue}${gpu.heldBy && gpu.heldBy !== row.machine ? ` (running on ${gpu.heldBy}, same card)` : ""}`}`),
+          ...(row.connected && row.gpus.length === 0 ? ["  no GPUs reported"] : []),
+          ...Object.entries(row.checks).map(([name, value]) => `  ${name.padEnd(7)} ${value}`),
+        ]);
+        return { exitCode: 0, stdout: lines.join("\n") };
       },
     }),
 

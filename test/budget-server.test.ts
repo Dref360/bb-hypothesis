@@ -179,7 +179,7 @@ describe("auto-claim", () => {
 
     const result = await harness.behavior.runCli(["poll"]);
     // One GPU: #7 is claimed, then the cycle stops at #8. #9 has a verdict.
-    expect(result.stdout).toBe("claimed #7 → thr_1\nstopped: All 1 GPU slot(s) are busy.");
+    expect(result.stdout).toBe("claimed #7 → thr_1\nstopped: All 1 GPU(s) are busy.");
   });
 
   it("runs on schedule when enabled, and skips an invalid issue until it is edited", async () => {

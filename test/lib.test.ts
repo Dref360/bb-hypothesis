@@ -119,8 +119,11 @@ describe("parsers", () => {
 
   it("parses nvidia-smi csv", () => {
     expect(parseNvidiaSmi("0, NVIDIA RTX 4090\n1, NVIDIA RTX 4090\n")).toEqual([
-      { index: 0, name: "NVIDIA RTX 4090" },
-      { index: 1, name: "NVIDIA RTX 4090" },
+      { index: 0, name: "NVIDIA RTX 4090", uuid: null },
+      { index: 1, name: "NVIDIA RTX 4090", uuid: null },
+    ]);
+    expect(parseNvidiaSmi("0, GPU-5f3a-11, NVIDIA GeForce RTX 5070 Ti\n")).toEqual([
+      { index: 0, name: "NVIDIA GeForce RTX 5070 Ti", uuid: "GPU-5f3a-11" },
     ]);
   });
 

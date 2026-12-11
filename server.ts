@@ -13,6 +13,7 @@ import {
 import { z } from "zod";
 import { registerExperiments } from "./experiments.ts";
 import { createHostClient } from "./host-client.ts";
+import type { Source } from "./lib/slots.ts";
 import { RESEARCH_FILE, parseResearchFile } from "./lib/research.ts";
 import {
   InitError,
@@ -155,6 +156,28 @@ export default async function plugin(bb: BbPluginApi) {
     return { projectId: project.id, projectName: project.name, hostId: source.hostId, path: source.path };
   }
 
+  /** Every checkout of the research project, one per machine, with the machine's name and connection. */
+  async function resolveSources(explicitProjectId: string | undefined, ctx: PluginCliContext): Promise<{ target: RepoTarget; sources: Source[] }> {
+    const target = await resolveTarget(explicitProjectId, ctx);
+    const project = await bb.sdk.projects.get({ projectId: target.projectId, signal: ctx.signal });
+    const sources = await Promise.all(
+      project.sources.map(async (source): Promise<Source> => {
+        const host = await Promise.resolve()
+          .then(() => bb.sdk.hosts.get({ hostId: source.hostId, signal: ctx.signal }))
+          .catch(() => null);
+        return {
+          hostId: source.hostId,
+          machine: host?.name ?? source.hostId,
+          path: source.path,
+          // Unknown status counts as reachable: an offline machine's nvidia-smi call fails and it offers no GPUs.
+          connected: host === null || host.status === "connected",
+          isDefault: source.hostId === target.hostId && source.path === target.path,
+        };
+      }),
+    );
+    return { target, sources };
+  }
+
   async function repoDeps(target: RepoTarget, signal?: AbortSignal): Promise<RepoDeps> {
     const { gpus } = await settings.get();
     return {
@@ -197,6 +220,7 @@ export default async function plugin(bb: BbPluginApi) {
     bb,
     host,
     resolveTarget,
+    resolveSources,
     repoDeps,
     async experimentSettings() {
       const { baseBranch, model, permissionMode, autoClaim, maxRunsPerGpu, envMode, sharedEnvDir } = await settings.get();

@@ -114,6 +114,11 @@ export const metadataSchema = z.object({
   closedBy: z.enum(["agent", "watchdog", "failure"]).nullable().default(null),
   /** When the thread was archived and its worktree removed after the issue closed. */
   cleanedAt: z.number().nullable().default(null),
+  // Multi-machine.
+  /** bb name of the machine the experiment runs on. */
+  machine: z.string().nullable().default(null),
+  /** Identity of the physical GPU (uuid, or hostId:index), so a card shared by two machines counts once. */
+  gpuKey: z.string().nullable().default(null),
   runs: z.array(runRecordSchema).default([]),
   /** Budget fractions already announced to the agent (0.75, 0.9). */
   warned: z.array(z.number()).default([]),
@@ -295,6 +300,8 @@ export async function planClaim(deps: ExperimentDeps, input: ClaimInput): Promis
     failureMessage: null,
     closedBy: null,
     cleanedAt: null,
+    machine: null,
+    gpuKey: null,
     runs: [],
     warned: [],
     exhaustedAt: null,

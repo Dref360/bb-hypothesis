@@ -225,7 +225,7 @@ function IssueCard({ card, freeGpu, action }: { card: Card; freeGpu: boolean; ac
       ) : null}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <span>@{card.author}</span>
-        {card.gpu !== null ? <span>GPU {card.gpu}</span> : null}
+        {card.gpu !== null ? <span>{card.machine ? `${card.machine} · ` : ""}GPU {card.gpu}</span> : null}
         {card.totalRuns > 0 ? <span>{card.activeRuns > 0 ? `${card.activeRuns} of ${card.totalRuns} runs active` : `${card.totalRuns} runs`}</span> : null}
         {card.column !== "running" ? <span>{budgetLabel(card.usedHours, card.budgetHours)}</span> : null}
       </div>
@@ -236,20 +236,21 @@ function IssueCard({ card, freeGpu, action }: { card: Card; freeGpu: boolean; ac
 
 function GpuStrip({ board }: { board: Board }) {
   if (board.gpus.length === 0) return null;
+  const multiMachine = new Set(board.gpus.flatMap((gpu) => gpu.machines)).size > 1;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs">
       <span className="text-muted-foreground">GPUs</span>
-      {board.gpus.map((gpu) => (
+      {board.gpus.map((gpu, position) => (
         <span
-          key={gpu.index}
-          title={gpu.name ?? undefined}
+          key={`${gpu.machines.join("+")}-${gpu.index}-${position}`}
+          title={[gpu.name, gpu.machines.length > 1 ? `one card, reachable from ${gpu.machines.join(" and ")}` : null].filter(Boolean).join(" · ") || undefined}
           className={cn(
             "inline-flex items-center gap-1 rounded-md border px-2 py-0.5",
             gpu.issue !== null ? "border-primary/40 bg-primary/10" : "text-muted-foreground",
           )}
         >
           <Icon name="hypothesis/chip" className="size-3.5" />
-          {gpu.index}
+          {multiMachine ? `${gpu.machines.join(" / ")} · ${gpu.index}` : gpu.index}
           <span>{gpu.issue !== null ? `#${gpu.issue}` : "free"}</span>
         </span>
       ))}

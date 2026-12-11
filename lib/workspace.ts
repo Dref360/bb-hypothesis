@@ -107,7 +107,7 @@ export async function resolveGpus(
   }
   const smi = await deps.exec({
     tool: "nvidia-smi",
-    args: ["--query-gpu=index,name", "--format=csv,noheader"],
+    args: ["--query-gpu=index,uuid,name", "--format=csv,noheader"],
   });
   const detected = smi.exitCode === 0 ? parseNvidiaSmi(smi.stdout) : [];
   if (setting !== null) {

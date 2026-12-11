@@ -20,6 +20,7 @@ export interface BoardRecord {
   verdict: string | null;
   closedBy: string | null;
   gpu: number | null;
+  machine?: string | null;
   budgetHours: number;
   runs: RunRecord[];
   claimedAt: number;
@@ -63,6 +64,7 @@ export function buildCards(issues: IssueRow[], records: BoardRecord[], now: numb
         successBar: spec.ok ? spec.spec.successBar : null,
         threadId: live?.threadId ?? null,
         gpu: live?.status === "running" ? live.gpu : null,
+        machine: live?.status === "running" ? (live.machine ?? null) : null,
         budgetHours: live?.budgetHours ?? (spec.ok ? spec.spec.budgetHours : null),
         usedHours: live ? Number(usedHours(live.runs, now).toFixed(3)) : null,
         activeRuns: live?.runs.filter((run) => run.state === "running").length ?? 0,
