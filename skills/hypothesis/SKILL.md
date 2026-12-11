@@ -10,7 +10,7 @@ success bar. After a human adds the `approved` label, an experiment agent claims
 works in its own worktree, and posts a `confirmed`, `refuted` or `inconclusive` verdict
 back on the issue. The issue list is the registry, the lock and the record of negative results.
 
-Claim issues by hand with `bb hypothesis claim`, or turn on `autoClaim` to have approved issues picked up every 5 minutes while GPUs are free. The plugin launches every run itself, so it enforces the experiment-hour budget.
+Claim issues by hand with `bb hypothesis claim`, or put a machine in `auto` mode to have approved issues picked up there every 5 minutes while its GPUs are free. The plugin launches every run itself, so it enforces the experiment-hour budget.
 
 ## In the bb UI
 
@@ -31,6 +31,7 @@ Claim issues by hand with `bb hypothesis claim`, or turn on `autoClaim` to have 
 | `bb hypothesis env [--build] [--rebuild]` | Show the experiment environment. In shared mode, `--build` starts building it if missing or failed and `--rebuild` re-runs every setup step. In per-worktree mode, lists each running experiment's build. |
 | `bb hypothesis ledger [query] [--verdict <v>] [--all]` | Search hypotheses that already have a verdict, open or closed: verdict, success bar, link. Run it before filing a new hypothesis. |
 | `bb hypothesis cleanup [--dry-run] [--include-released]` | Archive the thread and remove the worktree of every reported experiment whose issue a human has closed (also runs every 10 minutes). Released claims hold unpushed work, so they are only removed with `--include-released`. |
+| `bb hypothesis machines set <machine> <auto\|manual\|off>` | Set a machine's mode. |
 | `bb hypothesis machines` | List every machine with a checkout of the research repo: connection, GPUs and the issue holding each, GitHub login, base branch. |
 | `bb hypothesis status [--all]` | List experiments with their status or verdict, GPU, budget used, active runs and thread. |
 
@@ -38,7 +39,7 @@ Every command accepts `--project <project-id>` to target a project other than th
 
 ## Machines
 
-Experiments can run on any connected bb machine with a checkout of the research repo. Add one with `bb project source add <project> --machine <name> --clone` (enroll the machine first with `bb machine create --provider manual`). A claim takes the first free GPU across machines, default checkout first; label an issue `runs-on:<machine>` to pin it to one machine. GPUs are identified by their `nvidia-smi` UUID, so a card visible from two machines (a container on the same host) is used once. Each machine needs Claude Code signed in, `gh` logged in with push access, `uv` (for `setup`), and the base branch in its checkout; `bb hypothesis machines` checks the last three. The `gpus` setting applies to the default checkout only; other machines auto-detect.
+Experiments can run on any connected bb machine with a checkout of the research repo. Add one with `bb project source add <project> --machine <name> --clone` (enroll the machine first with `bb machine create --provider manual`). A claim takes the first free GPU across machines, default checkout first; label an issue `runs-on:<machine>` to pin it to one machine. Auto-claim only uses machines in `auto` mode (and never starts a pinned issue on a machine that is not), and nothing runs on an `off` machine. GPUs are identified by their `nvidia-smi` UUID, so a card visible from two machines (a container on the same host) is used once. Each machine needs Claude Code signed in, `gh` logged in with push access, `uv` (for `setup`), and the base branch in its checkout; `bb hypothesis machines` checks the last three. The `gpus` setting applies to the default checkout only; other machines auto-detect.
 
 ## Configuration
 
@@ -47,7 +48,7 @@ Experiments can run on any connected bb machine with a checkout of the research 
 - `bb plugin config hypothesis set baseBranch <branch>`: the branch experiment worktrees start from and `RESEARCH.md` is read from. Empty means the repo's default branch.
 - `envMode`: `shared` (default: build one environment and reuse it) or `per-worktree` (each experiment builds its own, isolated but slower and larger). `sharedEnvDir`: where the shared environment lives (empty: `<repo>/.venv`).
 - `maxRunsPerGpu` (default 1): runs allowed at once on one GPU, across all experiments. `hypothesis_run` refuses beyond it and tells the agent to launch the next run when it is messaged that one finished.
-- `autoClaim` (default off): claim approved issues automatically every 5 minutes.
+- `machineModes` (JSON, default `{}`): per-machine mode. `auto` runs approved issues unattended (auto-claim every 5 minutes fills only auto machines), `manual` takes only experiments a human starts (board Start now, `bb hypothesis claim`), `off` is never used. Unlisted machines are manual. Change one with `bb hypothesis machines set <machine> <mode>` or by clicking the machine on the Experiments board. Running experiments are not stopped by a mode change.
 - `model` (empty: project default) and `permissionMode` (`auto`, `accept-edits` or `full`; default `auto`) for the Claude Code experiment threads.
 - `gh` must be logged in (`gh auth login`) on the machine that holds the repo. Everything the plugin does on GitHub appears under that account.
 

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildSlots, pickSlot, preferredMachine, type Source } from "../lib/slots.ts";
 
-const local: Source = { hostId: "host_local", machine: "cachyos", path: "/repo", connected: true, isDefault: true };
-const box: Source = { hostId: "host_box", machine: "gpu-docker", path: "/home/devuser/baal", connected: true, isDefault: false };
+const local: Source = { hostId: "host_local", machine: "cachyos", path: "/repo", connected: true, isDefault: true, mode: "manual" };
+const box: Source = { hostId: "host_box", machine: "gpu-docker", path: "/home/devuser/baal", connected: true, isDefault: false, mode: "auto" };
 const card = { index: 0, name: "RTX 5070 Ti", uuid: "GPU-same" };
 
 describe("GPU slots across machines", () => {
@@ -31,5 +31,18 @@ describe("GPU slots across machines", () => {
     expect(pickSlot(slots, new Set(), "nowhere")).toMatchObject({ ok: false, reason: "machine-unknown" });
     expect(preferredMachine(["hypothesis", "runs-on:gpu-docker"])).toBe("gpu-docker");
     expect(preferredMachine(["hypothesis"])).toBeNull();
+  });
+
+  it("applies machine modes", () => {
+    const slots = buildSlots([{ source: local, gpus: [{ index: 0, name: "x", uuid: "GPU-l" }] }, { source: box, gpus: [{ index: 0, name: "y", uuid: "GPU-b" }] }]);
+    expect(pickSlot(slots, new Set(), null)).toMatchObject({ ok: true, slot: { machine: "cachyos" } }); // by hand: manual is fine
+    expect(pickSlot(slots, new Set(), null, { automatic: true })).toMatchObject({ ok: true, slot: { machine: "gpu-docker" } });
+    expect(pickSlot(slots, new Set(["GPU-b"]), null, { automatic: true })).toMatchObject({ ok: false, reason: "all-busy" });
+    expect(pickSlot(slots, new Set(), "cachyos", { automatic: true })).toMatchObject({ ok: false, reason: "machine-not-auto" });
+    const allManual = slots.map((slot) => ({ ...slot, mode: "manual" as const }));
+    expect(pickSlot(allManual, new Set(), null, { automatic: true })).toMatchObject({ ok: false, reason: "no-auto-machine" });
+    const offDesktop = slots.map((slot) => (slot.machine === "cachyos" ? { ...slot, mode: "off" as const } : slot));
+    expect(pickSlot(offDesktop, new Set(), "cachyos")).toMatchObject({ ok: false, reason: "machine-off" });
+    expect(pickSlot(offDesktop, new Set(), null)).toMatchObject({ ok: true, slot: { machine: "gpu-docker" } });
   });
 });

@@ -13,7 +13,7 @@ import {
 import { z } from "zod";
 import { registerExperiments } from "./experiments.ts";
 import { createHostClient } from "./host-client.ts";
-import type { Source } from "./lib/slots.ts";
+import { modeOf, parseMachineModes, type MachineMode, type Source } from "./lib/slots.ts";
 import { RESEARCH_FILE, parseResearchFile } from "./lib/research.ts";
 import {
   InitError,
@@ -77,10 +77,12 @@ export default async function plugin(bb: BbPluginApi) {
       options: ["auto", "accept-edits", "full"],
       default: "auto",
     },
-    autoClaim: {
-      type: "boolean",
-      label: "Claim approved hypothesis issues automatically every 5 minutes",
-      default: false,
+    machineModes: {
+      type: "string",
+      label: "Machine modes (JSON): auto = runs approved issues unattended, manual = only experiments you start, off = never used. Unlisted machines are manual.",
+      experimental_multiline: true,
+      experimental_schema: z.string().refine((value) => typeof parseMachineModes(value) !== "string", 'JSON like {"gpu-server": "auto", "my-desktop": "manual"}'),
+      default: "{}",
     },
     maxRunsPerGpu: {
       type: "number",
@@ -160,6 +162,7 @@ export default async function plugin(bb: BbPluginApi) {
   async function resolveSources(explicitProjectId: string | undefined, ctx: PluginCliContext): Promise<{ target: RepoTarget; sources: Source[] }> {
     const target = await resolveTarget(explicitProjectId, ctx);
     const project = await bb.sdk.projects.get({ projectId: target.projectId, signal: ctx.signal });
+    const modes = await machineModes();
     const sources = await Promise.all(
       project.sources.map(async (source): Promise<Source> => {
         const host = await Promise.resolve()
@@ -172,10 +175,22 @@ export default async function plugin(bb: BbPluginApi) {
           // Unknown status counts as reachable: an offline machine's nvidia-smi call fails and it offers no GPUs.
           connected: host === null || host.status === "connected",
           isDefault: source.hostId === target.hostId && source.path === target.path,
+          mode: modeOf(modes, host?.name ?? source.hostId),
         };
       }),
     );
     return { target, sources };
+  }
+
+  async function machineModes(): Promise<Record<string, MachineMode>> {
+    const parsed = parseMachineModes((await settings.get()).machineModes);
+    return typeof parsed === "string" ? {} : parsed;
+  }
+
+  async function setMachineMode(machine: string, mode: MachineMode): Promise<Record<string, MachineMode>> {
+    const next = { ...(await machineModes()), [machine]: mode };
+    await settings.experimental_set({ machineModes: JSON.stringify(next, null, 2) });
+    return next;
   }
 
   async function repoDeps(target: RepoTarget, signal?: AbortSignal): Promise<RepoDeps> {
@@ -221,14 +236,14 @@ export default async function plugin(bb: BbPluginApi) {
     host,
     resolveTarget,
     resolveSources,
+    setMachineMode,
     repoDeps,
     async experimentSettings() {
-      const { baseBranch, model, permissionMode, autoClaim, maxRunsPerGpu, envMode, sharedEnvDir } = await settings.get();
+      const { baseBranch, model, permissionMode, maxRunsPerGpu, envMode, sharedEnvDir } = await settings.get();
       return {
         baseBranch,
         model,
         permissionMode: permissionMode as "auto" | "accept-edits" | "full",
-        autoClaim,
         maxRunsPerGpu,
         envMode: envMode as "shared" | "per-worktree",
         sharedEnvDir,

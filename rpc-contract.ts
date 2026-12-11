@@ -34,7 +34,11 @@ export const boardSchema = z.object({
   configured: z.boolean(),
   repo: z.string().nullable(),
   error: z.string().nullable(),
+  /** True while at least one connected machine is in auto mode. */
   autoClaim: z.boolean(),
+  machines: z
+    .array(z.object({ name: z.string(), mode: z.enum(["auto", "manual", "off"]), connected: z.boolean(), isDefault: z.boolean() }))
+    .default([]),
   /** One entry per physical GPU; `machines` lists every machine that can reach it. */
   gpus: z.array(
     z.object({
@@ -100,5 +104,9 @@ export const rpcContract = defineRpcContract({
   claim: { input: issueInput, output: ok },
   release: { input: issueInput.extend({ reason: z.string().trim().max(500).optional() }).strict(), output: ok },
   accept: { input: issueInput, output: ok },
+  set_machine_mode: {
+    input: z.object({ machine: z.string().min(1), mode: z.enum(["auto", "manual", "off"]) }).strict(),
+    output: ok,
+  },
   create_hypothesis: { input: newHypothesisSchema, output: z.object({ issue: z.number(), url: z.string() }).strict() },
 });

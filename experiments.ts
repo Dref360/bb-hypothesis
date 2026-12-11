@@ -51,7 +51,7 @@ import {
 } from "./lib/experiment.ts";
 import { parseGithubRemote } from "./lib/parse.ts";
 import { failureExpired, newlyEnded, onIdle } from "./lib/watchdog.ts";
-import { buildSlots, pickSlot, preferredMachine, slotKey, type Slot, type Source } from "./lib/slots.ts";
+import { MACHINE_MODES, buildSlots, pickSlot, preferredMachine, slotKey, type MachineMode, type Slot, type Source } from "./lib/slots.ts";
 import { issueBodyFrom, parseIssueBody } from "./lib/issue.ts";
 import { buildCards } from "./lib/board.ts";
 import { rpcContract, type Board, type ThreadExperiment } from "./rpc-contract.ts";
@@ -73,7 +73,6 @@ export interface ExperimentSettings {
   baseBranch: string;
   model: string;
   permissionMode: "auto" | "accept-edits" | "full";
-  autoClaim: boolean;
   /** Runs that may be active at once on one GPU slot, across all experiments. */
   maxRunsPerGpu: number;
   envMode: EnvMode;
@@ -86,6 +85,7 @@ export interface ExperimentSurfaceOptions {
   host: HostClient;
   resolveTarget(project: string | undefined, ctx: PluginCliContext): Promise<RepoTarget>;
   resolveSources(project: string | undefined, ctx: PluginCliContext): Promise<{ target: RepoTarget; sources: Source[] }>;
+  setMachineMode(machine: string, mode: MachineMode): Promise<Record<string, MachineMode>>;
   repoDeps(target: RepoTarget, signal?: AbortSignal): Promise<RepoDeps>;
   experimentSettings(): Promise<ExperimentSettings>;
 }
@@ -824,7 +824,8 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
     threadId: string | null;
   }
 
-  async function claimIssue(target: RepoTarget, number: number, dryRun: boolean, signal?: AbortSignal): Promise<ClaimResult> {
+  /** `automatic`: started by auto-claim, so only machines in auto mode may take it. */
+  async function claimIssue(target: RepoTarget, number: number, dryRun: boolean, signal?: AbortSignal, automatic = false): Promise<ClaimResult> {
     const deps = depsFor(target.hostId, signal);
     const repo = await githubRepo(deps, target.path);
     const settings = await options.experimentSettings();
@@ -844,12 +845,20 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
     const preferred = preferredMachine(labelNames);
     const { sources } = await options.resolveSources(target.projectId, { signal });
     const slots = await slotsFor(target, sources, signal);
-    const choice = pickSlot(slots, await busyCards(), preferred);
+    const choice = pickSlot(slots, await busyCards(), preferred, { automatic });
     let slot: Slot | null = null;
     if (choice.ok) {
       slot = choice.slot;
     } else if (choice.reason !== "no-gpus" || preferred !== null) {
-      const code = { "all-busy": "gpus_busy", "machine-busy": "machine_busy", "machine-unknown": "machine_unknown", "no-gpus": "machine_unknown" }[choice.reason];
+      const code = {
+        "all-busy": "gpus_busy",
+        "machine-busy": "machine_busy",
+        "machine-unknown": "machine_unknown",
+        "no-gpus": "machine_unknown",
+        "no-auto-machine": "no_auto_machine",
+        "machine-not-auto": "machine_not_auto",
+        "machine-off": "machine_off",
+      }[choice.reason];
       throw new PluginCliError(choice.message, { code, hint: "Wait for a running experiment to report, or `bb hypothesis release <issue>`. `bb hypothesis machines` lists every machine and GPU." });
     }
     // Without any GPU anywhere, the experiment runs on the default checkout with no GPU pinned.
@@ -948,16 +957,16 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
         continue;
       }
       try {
-        const claim = await claimIssue(target, issue.number, dryRun, signal);
+        const claim = await claimIssue(target, issue.number, dryRun, signal, true);
         result.claimed.push({ issue: issue.number, threadId: claim.threadId });
         await kv.delete(skipKey(repo, issue.number));
       } catch (error) {
         const code = error instanceof PluginCliError ? error.code : "error";
-        if (code === "gpus_busy") {
+        if (code === "gpus_busy" || code === "no_auto_machine") {
           result.stoppedBecause = (error as Error).message;
           break;
         }
-        if (code === "already_running" || code === "already_claimed" || code === "claim_lost" || code === "machine_busy" || code === "machine_unknown") {
+        if (code === "already_running" || code === "already_claimed" || code === "claim_lost" || code === "machine_busy" || code === "machine_unknown" || code === "machine_not_auto" || code === "machine_off") {
           result.skipped.push({ issue: issue.number, reason: (error as Error).message });
           continue;
         }
@@ -971,9 +980,9 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
 
   bb.background.schedule("auto-claim", "*/5 * * * *", async () => {
     invalidateBoard(); // picks up approvals and edits made on GitHub
-    const settings = await options.experimentSettings();
-    if (!settings.autoClaim) return;
-    const target = await options.resolveTarget(undefined, {});
+    // Auto-claim runs while at least one machine is in auto mode, and only fills those machines.
+    const { target, sources } = await options.resolveSources(undefined, {});
+    if (!sources.some((source) => source.mode === "auto" && source.connected)) return;
     const result = await pollOnce(target, false);
     for (const claim of result.claimed) bb.log.info(`auto-claimed #${claim.issue} → ${claim.threadId}`);
     for (const skip of result.skipped) bb.log.info(`auto-claim skipped #${skip.issue}: ${skip.reason}`);
@@ -1085,7 +1094,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
     if (!refresh && boardCache !== null && Date.now() - boardCache.at < BOARD_TTL_MS) return boardCache.board;
     const settings = await options.experimentSettings();
     const empty = (error: string | null, configured: boolean, repo: string | null = null): Board => ({
-      configured, repo, error, autoClaim: settings.autoClaim, gpus: [], cards: [], fetchedAt: Date.now(),
+      configured, repo, error, autoClaim: false, machines: [], gpus: [], cards: [], fetchedAt: Date.now(),
     });
     let target: RepoTarget;
     try {
@@ -1149,7 +1158,8 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       configured: true,
       repo,
       error: null,
-      autoClaim: settings.autoClaim,
+      autoClaim: sources.some((source) => source.mode === "auto" && source.connected),
+      machines: sources.map((source) => ({ name: source.machine, mode: source.mode, connected: source.connected, isDefault: source.isDefault })),
       gpus: [...cards_.values()],
       cards,
       fetchedAt: Date.now(),
@@ -1239,6 +1249,11 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       void cleanupOnce(false, false).catch(() => undefined);
       return { ok: true as const, message: `Accepted #${issue}; its thread and worktree are being cleaned up.` };
     },
+    set_machine_mode: async ({ machine, mode }) => {
+      await options.setMachineMode(machine, mode);
+      invalidateBoard();
+      return { ok: true as const, message: `${machine} is now in ${mode} mode.` };
+    },
     create_hypothesis: async (input) => {
       const target = await options.resolveTarget(undefined, {});
       const deps = depsFor(target.hostId);
@@ -1308,7 +1323,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
 
     poll: cliCommand({
       summary: "Claim approved, unclaimed hypothesis issues now, oldest first, while GPUs are free",
-      description: "The same cycle the auto-claim schedule runs every 5 minutes when the autoClaim setting is on. Issues that fail validation are skipped until they are edited.",
+      description: "The same cycle the auto-claim schedule runs every 5 minutes while a machine is in auto mode; it only fills auto machines. Issues that fail validation are skipped until they are edited.",
       options: {
         project: projectOption,
         "dry-run": { type: "boolean", description: "Show the next issue that would be claimed; change nothing" },
@@ -1498,12 +1513,45 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
         );
         if (input.options.json) return { exitCode: 0, stdout: JSON.stringify(rows) };
         const lines = rows.flatMap((row) => [
-          `${row.machine.padEnd(16)} ${(row.connected ? "connected" : "OFFLINE").padEnd(10)} ${row.isDefault ? "(default) " : ""}${row.path}`,
+          `${row.machine.padEnd(16)} ${(row.connected ? "connected" : "OFFLINE").padEnd(10)} ${row.mode.padEnd(7)} ${row.isDefault ? "(default) " : ""}${row.path}`,
           ...row.gpus.map((gpu) => `  GPU ${gpu.gpu} ${gpu.name ?? ""}: ${gpu.issue === null ? "free" : `#${gpu.issue}${gpu.heldBy && gpu.heldBy !== row.machine ? ` (running on ${gpu.heldBy}, same card)` : ""}`}`),
           ...(row.connected && row.gpus.length === 0 ? ["  no GPUs reported"] : []),
           ...Object.entries(row.checks).map(([name, value]) => `  ${name.padEnd(7)} ${value}`),
         ]);
         return { exitCode: 0, stdout: lines.join("\n") };
+      },
+    }),
+
+    "machines set": cliCommand({
+      summary: "Set a machine's mode: auto (runs approved issues unattended), manual (only experiments you start) or off",
+      description: "Auto-claim runs while any machine is in auto mode and only fills auto machines. Experiments already running are not stopped by a mode change.",
+      positionals: [
+        { name: "machine", description: "Machine name, as `bb hypothesis machines` shows it", required: true },
+        { name: "mode", description: "auto, manual or off", required: true },
+      ],
+      options: { project: projectOption, json },
+      async run(input, ctx) {
+        const mode = input.positionals.mode as MachineMode;
+        if (!(MACHINE_MODES as readonly string[]).includes(mode)) {
+          throw new PluginCliError(`"${input.positionals.mode}" is not a mode.`, { code: "invalid_mode", hint: `Use one of: ${MACHINE_MODES.join(", ")}.` });
+        }
+        const { sources } = await options.resolveSources(input.options.project, ctx);
+        const known = sources.map((source) => source.machine);
+        if (!known.includes(input.positionals.machine)) {
+          throw new PluginCliError(`No checkout of the research repo on "${input.positionals.machine}".`, {
+            code: "unknown_machine",
+            hint: `Machines with a checkout: ${known.join(", ") || "none"}.`,
+          });
+        }
+        const modes = await options.setMachineMode(input.positionals.machine, mode);
+        invalidateBoard();
+        const running = (await allRecords()).filter((record) => record.status === "running" && record.machine === input.positionals.machine).length;
+        const text = [
+          `${input.positionals.machine} is now in ${mode} mode.`,
+          mode === "auto" ? "Approved issues will start there unattended (auto-claim checks every 5 minutes)." : null,
+          running > 0 && mode !== "auto" ? `${running} experiment(s) already running there keep going.` : null,
+        ].filter(Boolean).join(" ");
+        return { exitCode: 0, stdout: input.options.json ? JSON.stringify(modes) : text };
       },
     }),
 

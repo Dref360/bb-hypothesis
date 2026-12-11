@@ -17,6 +17,7 @@ const board: Board = {
   repo: "baal-org/baal",
   error: null,
   autoClaim: false,
+  machines: [{ name: "cachyos", mode: "manual", connected: true, isDefault: true }],
   gpus: [{ index: 0, name: "RTX 5070 Ti", issue: 306, machines: ["cachyos"] }],
   cards: [
     card(307, "to-approve"),
@@ -34,6 +35,10 @@ describe("Experiments board", () => {
     const slot = renderSlot(app.navPanels[0]!, { subPath: "" }, {
       rpc: {
         board: () => board,
+        set_machine_mode: (input: unknown) => {
+          calls.push(["set_machine_mode", input]);
+          return { ok: true, message: "cachyos is now in off mode." };
+        },
         approve: (input: unknown) => {
           calls.push(["approve", input]);
           return { ok: true, message: "Approved #307." };
@@ -48,9 +53,12 @@ describe("Experiments board", () => {
     expect((slot.getByRole("button", { name: /Start now/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(slot.getByRole("button", { name: /Accept/ })).toBeTruthy();
 
+    // Machine chips show the mode; clicking cycles it.
+    fireEvent.click(slot.getByRole("button", { name: /cachyos\s*manual/ }));
+    await slot.findByText("Idea 307");
     fireEvent.click(slot.getByRole("button", { name: /Approve/ }));
     await slot.findByText("Idea 307");
-    expect(calls).toEqual([["approve", { issue: 307 }]]);
+    expect(calls).toEqual([["set_machine_mode", { machine: "cachyos", mode: "off" }], ["approve", { issue: 307 }]]);
     slot.lifecycle.unmount();
   });
 

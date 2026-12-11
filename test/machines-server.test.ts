@@ -12,14 +12,14 @@ const project = {
   ],
 };
 
-function setup(labels: string[]) {
+function setup(labels: string[], modes: Record<string, string> = {}) {
   const github = fakeGithub({ labels: new Set(["hypothesis", "approved", ...labels]) });
   const calls: { hostId: string; tool: string; args: string[]; cwd: string }[] = [];
   const spawned: { environment: { hostId: string } }[] = [];
   let threads = 0;
   const fake = createFakePluginHost({
     pluginId: "hypothesis",
-    settings: { project: "proj_baal", baseBranch: "bb/hypothesis-setup" },
+    settings: { project: "proj_baal", baseBranch: "bb/hypothesis-setup", machineModes: JSON.stringify(modes) },
     sdk: {
       projects: { get: async () => project },
       hosts: { get: async ({ hostId }: { hostId: string }) => ({ id: hostId, name: hostId === "host_box" ? "gpu-docker" : "cachyos", status: "connected" }) },
@@ -57,6 +57,43 @@ describe("experiments across machines", () => {
     const status = await harness.behavior.runCli(["machines"]);
     expect(status.stdout).toMatch(/gpu-docker\s+connected/);
     expect(status.stdout).toMatch(/GPU 0 .*#7/);
+  });
+
+  it("auto-claim only fills auto machines; manual machines take only claims a human starts; off machines take nothing", async () => {
+    // The desktop (cachyos, default checkout) stays manual; the server is auto.
+    const { bb, harness, github, spawned } = setup([], { "gpu-docker": "auto" });
+    github.state.listed = [{ number: 7, updatedAt: "t1", labels: [{ name: "hypothesis" }, { name: "approved" }] }] as never;
+    dispose = () => harness.lifecycle.dispose();
+    await plugin(bb);
+    expect((await harness.behavior.runCli(["poll"])).stdout).toBe("claimed #7 → thr_1");
+    expect(spawned[0]?.environment.hostId).toBe("host_box"); // not the desktop, even though it is listed first
+
+    const machines = await harness.behavior.runCli(["machines"]);
+    expect(machines.stdout).toMatch(/cachyos\s+connected\s+manual/);
+    expect(machines.stdout).toMatch(/gpu-docker\s+connected\s+auto/);
+  });
+
+  it("auto-claim leaves an issue pinned to a manual machine for a human", async () => {
+    const { bb, harness, github, spawned } = setup(["runs-on:cachyos"], { "gpu-docker": "auto" });
+    github.state.listed = [{ number: 7, updatedAt: "t1", labels: [{ name: "hypothesis" }, { name: "approved" }, { name: "runs-on:cachyos" }] }] as never;
+    dispose = () => harness.lifecycle.dispose();
+    await plugin(bb);
+    expect((await harness.behavior.runCli(["poll"])).stdout).toMatch(/skipped #7: The issue asks for cachyos, which is not in auto mode/);
+    expect(spawned).toEqual([]);
+    // Starting it by hand is fine.
+    expect((await harness.behavior.runCli(["claim", "7"])).exitCode).toBe(0);
+    expect(spawned[0]?.environment.hostId).toBe("host_local");
+  });
+
+  it("an off machine is never used, even by hand", async () => {
+    const { bb, harness } = setup(["runs-on:gpu-docker"], { "gpu-docker": "off" });
+    dispose = () => harness.lifecycle.dispose();
+    await plugin(bb);
+    const result = await harness.behavior.runCli(["claim", "7"]);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toMatch(/asks for gpu-docker, which is off/);
+    expect((await harness.behavior.runCli(["machines", "set", "gpu-docker", "sometimes"])).stderr).toMatch(/is not a mode/);
+    expect((await harness.behavior.runCli(["machines", "set", "nowhere", "auto"])).stderr).toMatch(/No checkout of the research repo on "nowhere"/);
   });
 
   it("the card both machines see is used once", async () => {

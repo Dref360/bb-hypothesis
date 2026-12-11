@@ -163,7 +163,7 @@ describe("runs and budget", () => {
 });
 
 describe("auto-claim", () => {
-  it("does nothing while autoClaim is off; poll claims approved issues until GPUs run out", async () => {
+  it("does nothing while no machine is in auto mode; then fills auto machines until GPUs run out", async () => {
     const { bb, harness, github } = setup({ listed: [
       { number: 7, updatedAt: "t1", labels: [{ name: "hypothesis" }, { name: "approved" }] },
       { number: 8, updatedAt: "t1", labels: [{ name: "hypothesis" }, { name: "approved" }] },
@@ -173,7 +173,11 @@ describe("auto-claim", () => {
     await plugin(bb);
     await harness.behavior.runSchedule("auto-claim");
     expect(github.state.comments).toEqual([]);
+    // Every machine is manual by default, so the cycle stops without claiming.
+    expect((await harness.behavior.runCli(["poll"])).stdout).toBe("stopped: No connected machine is in auto mode.");
+    expect(github.state.comments).toEqual([]);
 
+    expect((await harness.behavior.runCli(["machines", "set", "host_gpu", "auto"])).stdout).toMatch(/^host_gpu is now in auto mode\./);
     const dry = await harness.behavior.runCli(["poll", "--dry-run"]);
     expect(dry.stdout).toBe("would claim #7");
 
@@ -185,7 +189,7 @@ describe("auto-claim", () => {
   it("runs on schedule when enabled, and skips an invalid issue until it is edited", async () => {
     const { bb, harness, github } = setup(
       { body: "not the template", listed: [{ number: 7, updatedAt: "t1", labels: [{ name: "hypothesis" }, { name: "approved" }] }] },
-      { autoClaim: true },
+      { machineModes: JSON.stringify({ host_gpu: "auto" }) },
     );
     dispose = () => harness.lifecycle.dispose();
     await plugin(bb);

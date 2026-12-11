@@ -234,6 +234,45 @@ function IssueCard({ card, freeGpu, action }: { card: Card; freeGpu: boolean; ac
   );
 }
 
+const NEXT_MODE = { auto: "manual", manual: "off", off: "auto" } as const;
+const MODE_HINT = {
+  auto: "auto: runs approved issues unattended",
+  manual: "manual: only experiments you start",
+  off: "off: never used",
+} as const;
+
+/** One chip per machine with a checkout; clicking cycles auto → manual → off. */
+function MachineStrip({ board, action }: { board: Board; action: ReturnType<typeof useAction> }) {
+  if (board.machines.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <span className="text-muted-foreground">Machines</span>
+      {board.machines.map((machine) => {
+        const next = NEXT_MODE[machine.mode];
+        return (
+          <button
+            key={machine.name}
+            type="button"
+            disabled={action.pending !== null}
+            title={`${MODE_HINT[machine.mode]}${machine.connected ? "" : " · offline"}. Click to switch to ${next}.`}
+            onClick={() => action.run(`mode#${machine.name}`, () => action.rpc.call("set_machine_mode", { machine: machine.name, mode: next }))}
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 hover:bg-muted",
+              machine.mode === "auto" && "border-emerald-500/50 bg-emerald-500/10",
+              machine.mode === "off" && "text-muted-foreground line-through",
+              !machine.connected && "opacity-60",
+            )}
+          >
+            <span className={cn("size-1.5 rounded-full", machine.connected ? "bg-emerald-500" : "bg-muted-foreground")} aria-hidden />
+            {machine.name}
+            <span className="font-medium">{machine.mode}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function GpuStrip({ board }: { board: Board }) {
   if (board.gpus.length === 0) return null;
   const multiMachine = new Set(board.gpus.flatMap((gpu) => gpu.machines)).size > 1;
@@ -402,7 +441,9 @@ function ExperimentsBoard() {
         <div className="min-w-0 text-sm">
           <span className="font-medium">{board.repo}</span>
           <span className="ml-2 text-xs text-muted-foreground">
-            {board.autoClaim ? "Auto-claim on: approved issues start when a GPU is free" : "Auto-claim off: start queued issues by hand"}
+            {board.autoClaim
+              ? `Auto-claim on for ${board.machines.filter((machine) => machine.mode === "auto" && machine.connected).map((machine) => machine.name).join(", ")}: approved issues start there when a GPU is free`
+              : "Auto-claim off: no machine is in auto mode, so start queued issues by hand"}
           </span>
         </div>
         <div className="ml-auto flex items-center gap-2">
@@ -412,6 +453,7 @@ function ExperimentsBoard() {
           </Button>
         </div>
       </div>
+      <MachineStrip board={board} action={action} />
       <GpuStrip board={board} />
       <div className="grid min-h-0 flex-1 auto-cols-[minmax(15rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2">
         {COLUMNS.map((column) => (
