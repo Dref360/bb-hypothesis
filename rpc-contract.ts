@@ -32,6 +32,8 @@ export type Card = z.infer<typeof cardSchema>;
 
 export const boardSchema = z.object({
   configured: z.boolean(),
+  /** The project this board shows: the active research project. */
+  projectId: z.string().nullable().default(null),
   repo: z.string().nullable(),
   error: z.string().nullable(),
   /** True while at least one connected machine is in auto mode. */
@@ -45,6 +47,8 @@ export const boardSchema = z.object({
       index: z.number(),
       name: z.string().nullable(),
       issue: z.number().nullable(),
+      /** Set when another research project's experiment holds the card. */
+      repo: z.string().nullable().default(null),
       machines: z.array(z.string()).default([]),
     }),
   ),
@@ -73,7 +77,9 @@ export const threadExperimentSchema = z.object({
 });
 export type ThreadExperiment = z.infer<typeof threadExperimentSchema>;
 
-const issueInput = z.object({ issue: z.number().int().positive() }).strict();
+/** Actions name the project the board showed, so a switch made meanwhile cannot redirect them. */
+const projectRef = { projectId: z.string().min(1).optional() };
+const issueInput = z.object({ issue: z.number().int().positive(), ...projectRef }).strict();
 const ok = z.object({ ok: z.literal(true), message: z.string() }).strict();
 
 export const newHypothesisSchema = z
@@ -85,9 +91,22 @@ export const newHypothesisSchema = z
     baseline: z.string().trim().max(1_000).optional(),
     budgetHours: z.number().positive().max(1_000).optional(),
     notes: z.string().trim().max(5_000).optional(),
+    ...projectRef,
   })
   .strict();
 export type NewHypothesis = z.infer<typeof newHypothesisSchema>;
+
+export const projectsSchema = z.object({
+  /** The project the board shows and the CLI defaults to. */
+  active: z.string().nullable(),
+  /** Research projects the plugin tracks: auto-claimed and monitored. */
+  tracked: z.array(z.object({ id: z.string(), name: z.string() })),
+  /** Other bb projects with a checkout, which can be added. */
+  others: z.array(z.object({ id: z.string(), name: z.string() })),
+});
+export type Projects = z.infer<typeof projectsSchema>;
+
+const projectInput = z.object({ projectId: z.string().min(1) }).strict();
 
 export const rpcContract = defineRpcContract({
   board: {
@@ -108,5 +127,8 @@ export const rpcContract = defineRpcContract({
     input: z.object({ machine: z.string().min(1), mode: z.enum(["auto", "manual", "off"]) }).strict(),
     output: ok,
   },
+  projects: { input: z.object({}).strict(), output: projectsSchema, tags: () => ["projects"] },
+  select_project: { input: projectInput, output: ok },
+  forget_project: { input: projectInput, output: ok },
   create_hypothesis: { input: newHypothesisSchema, output: z.object({ issue: z.number(), url: z.string() }).strict() },
 });

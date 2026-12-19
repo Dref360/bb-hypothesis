@@ -11,10 +11,13 @@ Every command accepts `--project <project-id>` to target a project other than th
 | `bb hypothesis check [--json]` | Validate `RESEARCH.md` and print the configuration the agent will use. |
 | `bb hypothesis claim <issue> [--dry-run]` | Validate the issue, `RESEARCH.md` and GPU availability, then label `in-progress`, assign, comment, and start the experiment thread. `--dry-run` changes nothing and allows unapproved issues. |
 | `bb hypothesis release <issue> [--reason <text>]` | Remove `in-progress`, comment, stop the issue's runs and thread. Refused once a verdict is posted. |
-| `bb hypothesis poll [--dry-run]` | Run one auto-claim cycle now (only fills `auto` machines). |
+| `bb hypothesis poll [--dry-run]` | Run one auto-claim cycle now (only fills `auto` machines). Covers every tracked project, oldest issue first, unless `--project` is given. |
 | `bb hypothesis status [--all]` | Experiments with status or verdict, GPU, budget used, active runs and thread. |
 | `bb hypothesis machines` | Every machine with a checkout: connection, mode, GPUs and holders, GitHub login, base branch. |
 | `bb hypothesis machines set <machine> <auto\|manual\|off>` | Set a machine's mode. |
+| `bb hypothesis projects` | Tracked research projects; `*` marks the active one. |
+| `bb hypothesis projects use <project-id>` | Make a project active (and track it). |
+| `bb hypothesis projects remove <project-id>` | Stop tracking a project. Its running experiments continue. |
 | `bb hypothesis env [--build] [--rebuild]` | Show the experiment environment; in shared mode, build or rebuild it. |
 | `bb hypothesis ledger [query] [--verdict <v>] [--all]` | Search hypotheses that already have a verdict. |
 | `bb hypothesis cleanup [--dry-run] [--include-released]` | Archive threads and remove worktrees of reported experiments whose issue is closed (also runs every 10 minutes). |
@@ -25,7 +28,8 @@ Set with `bb plugin config hypothesis set <key> <value>`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `project` | — | The bb project whose default source is the research repo. **Required.** |
+| `project` | — | The active research project: the board shows it and commands default to it. **Required.** |
+| `projects` | `[]` | JSON list of tracked research project ids. All are auto-claimed and monitored. See [Several research projects](/guide/projects). |
 | `baseBranch` | repo default | Branch worktrees start from and `RESEARCH.md` is read from. |
 | `gpus` | auto-detect | GPU indices for the default checkout, e.g. `"0,1"`. Other machines always auto-detect. |
 | `machineModes` | `{}` | JSON map of machine name → `auto` / `manual` / `off`. Unlisted machines are `manual`. Prefer `bb hypothesis machines set`. |
@@ -95,5 +99,5 @@ Available only inside experiment threads.
 | Schedule | Every | What |
 | --- | --- | --- |
 | Budget monitor and run wake-ups | 1 minute | Sums run time, warns at 75% / 90%, stops at 100%; messages idle threads when runs end. |
-| Auto-claim | 5 minutes | Claims approved issues onto free GPUs of `auto` machines. |
+| Auto-claim | 5 minutes | Claims approved issues from every tracked project, oldest first, onto free GPUs of `auto` machines. |
 | Cleanup | 10 minutes | Archives threads and removes worktrees of accepted experiments. |

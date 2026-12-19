@@ -34,7 +34,7 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { COLUMNS, rpcContract, type Board, type Card, type Column, type ThreadExperiment } from "./rpc-contract";
+import { COLUMNS, rpcContract, type Board, type Card, type Column, type Projects, type ThreadExperiment } from "./rpc-contract";
 
 const PLUGIN_ID = "hypothesis";
 const DOCS_URL = "https://dref360.github.io/bb-hypothesis/";
@@ -62,6 +62,70 @@ function hours(value: number): string {
 function budgetLabel(used: number | null, budget: number | null): string | null {
   if (used === null || budget === null) return budget === null ? null : `${budget}h budget`;
   return `${hours(used)}/${budget}h`;
+}
+
+function useProjects() {
+  return experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: {} });
+}
+
+const ADD_PREFIX = "add:";
+
+/**
+ * Picks the research project the board shows. Every tracked project stays
+ * live (auto-claim, budget, watchdog); this only changes the view and the CLI
+ * default. Untracked bb projects with a checkout can be added from here.
+ */
+function ProjectSwitcher() {
+  const { data: projects } = useProjects();
+  const action = useAction();
+  if (projects === undefined) return null;
+  const { active, tracked, others } = projects as Projects;
+  const select = (projectId: string) => action.run(`project#${projectId}`, () => action.rpc.call("select_project", { projectId }));
+  const activeName = tracked.find((project) => project.id === active)?.name ?? null;
+  return (
+    <div className="inline-flex items-center gap-1">
+      <select
+        aria-label="Research project"
+        title="Research project shown on the board. Every tracked project keeps running."
+        className="h-8 max-w-56 rounded-md border bg-background px-2 text-sm font-medium"
+        value={active ?? ""}
+        disabled={action.pending !== null}
+        onChange={(event) => {
+          const value = event.target.value;
+          if (value !== "") void select(value.startsWith(ADD_PREFIX) ? value.slice(ADD_PREFIX.length) : value);
+        }}
+      >
+        {active === null ? <option value="">Pick a research project…</option> : null}
+        {tracked.map((project) => (
+          <option key={project.id} value={project.id}>
+            {project.name}
+          </option>
+        ))}
+        {others.length > 0 ? (
+          <optgroup label="Add a research project">
+            {others.map((project) => (
+              <option key={project.id} value={`${ADD_PREFIX}${project.id}`}>
+                + {project.name}
+              </option>
+            ))}
+          </optgroup>
+        ) : null}
+      </select>
+      {active !== null && tracked.length > 1 ? (
+        <HintButton
+          size="sm"
+          variant="ghost"
+          className="h-8 px-2"
+          aria-label={`Stop tracking ${activeName ?? active}`}
+          hint={`Stop tracking ${activeName ?? active}: no more auto-claim there. Running experiments keep going until they report.`}
+          disabled={action.pending !== null}
+          onClick={() => action.run(`forget#${active}`, () => action.rpc.call("forget_project", { projectId: active }))}
+        >
+          <span aria-hidden className="text-base leading-none">×</span>
+        </HintButton>
+      ) : null}
+    </div>
+  );
 }
 
 function useBoard() {
@@ -124,7 +188,11 @@ function BudgetMeter({ used, budget }: { used: number; budget: number }) {
   );
 }
 
-function IssueCard({ card, freeGpu, action }: { card: Card; freeGpu: boolean; action: ReturnType<typeof useAction> }) {
+/** The project an action targets: the one the board showed, so a switch made meanwhile cannot redirect it. */
+type Scope = { projectId?: string };
+const scopeOf = (board: Board): Scope => (board.projectId ? { projectId: board.projectId } : {});
+
+function IssueCard({ card, freeGpu, action, scope }: { card: Card; freeGpu: boolean; action: ReturnType<typeof useAction>; scope: Scope }) {
   const navigate = useBbNavigate();
   const busy = action.pending?.endsWith(`#${card.issue}`) ?? false;
   const openIssue = () => navigate.openUrl(card.url);
@@ -145,7 +213,7 @@ function IssueCard({ card, freeGpu, action }: { card: Card; freeGpu: boolean; ac
         className={small}
         disabled={busy || card.specProblem !== null}
         hint={card.specProblem ?? "Add the approved label so an agent may claim it"}
-        onClick={() => action.run(`approve#${card.issue}`, () => action.rpc.call("approve", { issue: card.issue }))}
+        onClick={() => action.run(`approve#${card.issue}`, () => action.rpc.call("approve", { issue: card.issue, ...scope }))}
       >
         <Icon name="Check" /> Approve
       </HintButton>,
@@ -159,7 +227,7 @@ function IssueCard({ card, freeGpu, action }: { card: Card; freeGpu: boolean; ac
         className={small}
         disabled={busy || !freeGpu}
         hint={freeGpu ? "Claim it now and start an experiment thread" : "Every GPU is busy"}
-        onClick={() => action.run(`claim#${card.issue}`, () => action.rpc.call("claim", { issue: card.issue }))}
+        onClick={() => action.run(`claim#${card.issue}`, () => action.rpc.call("claim", { issue: card.issue, ...scope }))}
       >
         <Icon name="Play" /> Start now
       </HintButton>,
@@ -176,7 +244,7 @@ function IssueCard({ card, freeGpu, action }: { card: Card; freeGpu: boolean; ac
         hint="Stop its runs and thread, and free the issue"
         onClick={() => {
           if (window.confirm(`Release #${card.issue}? Its runs and thread stop, and unpushed work stays in the worktree.`)) {
-            void action.run(`release#${card.issue}`, () => action.rpc.call("release", { issue: card.issue }));
+            void action.run(`release#${card.issue}`, () => action.rpc.call("release", { issue: card.issue, ...scope }));
           }
         }}
       >
@@ -199,7 +267,7 @@ function IssueCard({ card, freeGpu, action }: { card: Card; freeGpu: boolean; ac
         className={small}
         disabled={busy}
         hint="Close the issue to accept the verdict; its thread and worktree are cleaned up"
-        onClick={() => action.run(`accept#${card.issue}`, () => action.rpc.call("accept", { issue: card.issue }))}
+        onClick={() => action.run(`accept#${card.issue}`, () => action.rpc.call("accept", { issue: card.issue, ...scope }))}
       >
         <Icon name="CircleCheck" /> Accept
       </HintButton>,
@@ -283,15 +351,15 @@ function GpuStrip({ board }: { board: Board }) {
       {board.gpus.map((gpu, position) => (
         <span
           key={`${gpu.machines.join("+")}-${gpu.index}-${position}`}
-          title={[gpu.name, gpu.machines.length > 1 ? `one card, reachable from ${gpu.machines.join(" and ")}` : null].filter(Boolean).join(" · ") || undefined}
+          title={[gpu.name, gpu.machines.length > 1 ? `one card, reachable from ${gpu.machines.join(" and ")}` : null, gpu.repo ? `held by ${gpu.repo}#${gpu.issue}` : null].filter(Boolean).join(" · ") || undefined}
           className={cn(
             "inline-flex items-center gap-1 rounded-md border px-2 py-0.5",
-            gpu.issue !== null ? "border-primary/40 bg-primary/10" : "text-muted-foreground",
+            gpu.issue === null ? "text-muted-foreground" : gpu.repo ? "border-muted-foreground/40 bg-muted" : "border-primary/40 bg-primary/10",
           )}
         >
           <Icon name="hypothesis/chip" className="size-3.5" />
           {multiMachine ? `${gpu.machines.join(" / ")} · ${gpu.index}` : gpu.index}
-          <span>{gpu.issue !== null ? `#${gpu.issue}` : "free"}</span>
+          <span>{gpu.issue === null ? "free" : gpu.repo ? `${gpu.repo.split("/").pop()}#${gpu.issue}` : `#${gpu.issue}`}</span>
         </span>
       ))}
     </div>
@@ -311,7 +379,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 const textareaClass =
   "flex min-h-[72px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
-function NewHypothesisDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+function NewHypothesisDialog({ open, onOpenChange, scope }: { open: boolean; onOpenChange: (open: boolean) => void; scope: Scope }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const [submitting, setSubmitting] = useState(false);
@@ -334,6 +402,7 @@ function NewHypothesisDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         ...(form.baseline.trim() ? { baseline: form.baseline } : {}),
         ...(budget !== undefined ? { budgetHours: budget } : {}),
         ...(form.notes.trim() ? { notes: form.notes } : {}),
+        ...scope,
       });
       toast.success(`Filed #${created.issue}. Approve it when it's ready to run.`, {
         action: { label: "Open", onClick: () => navigate.openUrl(created.url) },
@@ -427,6 +496,7 @@ function ExperimentsBoard() {
   if (!board.configured || board.error) {
     return (
       <div className="mx-auto max-w-xl space-y-2 p-5 text-sm">
+        <ProjectSwitcher />
         <p className="font-medium">{board.configured ? "The board could not read GitHub." : "Pick the research project first."}</p>
         <p className="text-muted-foreground">{board.error}</p>
         <p className="text-muted-foreground">
@@ -439,9 +509,10 @@ function ExperimentsBoard() {
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-4 md:p-5">
       <div className="flex flex-wrap items-center gap-3">
-        <div className="min-w-0 text-sm">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+          <ProjectSwitcher />
           <span className="font-medium">{board.repo}</span>
-          <span className="ml-2 text-xs text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             {board.autoClaim
               ? `Auto-claim on for ${board.machines.filter((machine) => machine.mode === "auto" && machine.connected).map((machine) => machine.name).join(", ")}: approved issues start there when a GPU is free`
               : "Auto-claim off: no machine is in auto mode, so start queued issues by hand"}
@@ -468,14 +539,14 @@ function ExperimentsBoard() {
             ) : (
               <ul className="min-h-0 space-y-2 overflow-y-auto">
                 {byColumn[column].map((card) => (
-                  <IssueCard key={card.issue} card={card} freeGpu={freeGpu} action={action} />
+                  <IssueCard key={card.issue} card={card} freeGpu={freeGpu} action={action} scope={scopeOf(board)} />
                 ))}
               </ul>
             )}
           </section>
         ))}
       </div>
-      <NewHypothesisDialog open={creating} onOpenChange={setCreating} />
+      <NewHypothesisDialog open={creating} onOpenChange={setCreating} scope={scopeOf(board)} />
     </div>
   );
 }

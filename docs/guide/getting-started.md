@@ -145,5 +145,6 @@ When the agent reports, the card moves to *Needs review* and the issue gets a co
 ## Next steps
 
 - [Add machines to the pool](./machines) so experiments run on every GPU you have.
+- [Track several research projects](./projects) and switch between them from the board.
 - Put a machine in `auto` mode so approved issues start without anyone clicking **Start now**.
 - Browse the [reference](../reference) for every command and setting.

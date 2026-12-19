@@ -41,6 +41,7 @@ export default withMermaid(
             { text: "Get started", link: "/guide/getting-started" },
             { text: "Write a hypothesis", link: "/guide/writing-hypotheses" },
             { text: "Add machines to the pool", link: "/guide/machines" },
+            { text: "Several research projects", link: "/guide/projects" },
           ],
         },
         {

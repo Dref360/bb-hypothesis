@@ -14,7 +14,7 @@ Claim issues by hand with `bb hypothesis claim`, or put a machine in `auto` mode
 
 ## In the bb UI
 
-- **Experiments** in the sidebar: a board with one column per stage (To approve, Queued, Running, Needs review, Done), the GPU slots, a filter, and **New hypothesis** (a form that files the issue in the template's format). Cards act on GitHub: Approve, Start now, Release, Accept (close the issue), and open the experiment thread or the verdict. The badge counts issues waiting for a human (to approve or to review).
+- **Experiments** in the sidebar: a board with one column per stage (To approve, Queued, Running, Needs review, Done), the GPU slots, a filter, and **New hypothesis** (a form that files the issue in the template's format). Cards act on GitHub: Approve, Start now, Release, Accept (close the issue), and open the experiment thread or the verdict. The badge counts issues waiting for a human (to approve or to review) in the active project. The project picker at the top left switches between tracked research projects, adds another bb project, or stops tracking the shown one (×); board actions always target the project shown.
 - Each experiment thread's context card has a **Hypothesis** section: issue, verdict or status, locked success bar, budget used, runs and GPU.
 - Experiment threads show `#<issue>` with the budget or the verdict glyph on their row in the thread list (when row metadata is on).
 
@@ -33,9 +33,12 @@ Claim issues by hand with `bb hypothesis claim`, or put a machine in `auto` mode
 | `bb hypothesis cleanup [--dry-run] [--include-released]` | Archive the thread and remove the worktree of every reported experiment whose issue a human has closed (also runs every 10 minutes). Released claims hold unpushed work, so they are only removed with `--include-released`. |
 | `bb hypothesis machines set <machine> <auto\|manual\|off>` | Set a machine's mode. |
 | `bb hypothesis machines` | List every machine with a checkout of the research repo: connection, GPUs and the issue holding each, GitHub login, base branch. |
+| `bb hypothesis projects` | List tracked research projects; `*` marks the active one. |
+| `bb hypothesis projects use <project-id>` | Make a project active (the board shows it, commands default to it) and track it. |
+| `bb hypothesis projects remove <project-id>` | Stop tracking a project. Its running experiments keep going until they report. |
 | `bb hypothesis status [--all]` | List experiments with their status or verdict, GPU, budget used, active runs and thread. |
 
-Every command accepts `--project <project-id>` to target a project other than the configured one.
+Every command accepts `--project <project-id>` to target a project other than the active one.
 
 ## Machines
 
@@ -43,7 +46,8 @@ Experiments can run on any connected bb machine with a checkout of the research 
 
 ## Configuration
 
-- `bb plugin config hypothesis set project <project-id>`: the bb project whose default source folder is the research repo. Required.
+- `bb plugin config hypothesis set project <project-id>`: the active research project, a bb project whose default source folder is the research repo. Required.
+- `projects` (JSON list, default `[]`): every tracked research project; the active one is always included. All are auto-claimed (oldest approved issue first, across projects) and monitored, and they share the machines' GPUs. Switch with the project picker on the Experiments board or `bb hypothesis projects use <id>`.
 - `bb plugin config hypothesis set gpus "0,1"`: GPU device indices, one experiment per GPU. Leave it empty to auto-detect with `nvidia-smi`.
 - `bb plugin config hypothesis set baseBranch <branch>`: the branch experiment worktrees start from and `RESEARCH.md` is read from. Empty means the repo's default branch.
 - `envMode`: `shared` (default: build one environment and reuse it) or `per-worktree` (each experiment builds its own, isolated but slower and larger). `sharedEnvDir`: where the shared environment lives (empty: `<repo>/.venv`).

@@ -14,6 +14,7 @@ import { z } from "zod";
 import { registerExperiments } from "./experiments.ts";
 import { createHostClient } from "./host-client.ts";
 import { modeOf, parseMachineModes, type MachineMode, type Source } from "./lib/slots.ts";
+import { forgetProject, parseProjectList, selectProject, trackedProjects } from "./lib/projects.ts";
 import { RESEARCH_FILE, parseResearchFile } from "./lib/research.ts";
 import {
   InitError,
@@ -48,7 +49,13 @@ export default async function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
     project: {
       type: "project",
-      label: "Research project",
+      label: "Active research project (the board shows it; CLI commands default to it)",
+    },
+    projects: {
+      type: "string",
+      label: "Tracked research projects (JSON list of bb project ids). Every one is auto-claimed and monitored; switch between them on the Experiments board.",
+      experimental_schema: z.string().refine((value) => typeof parseProjectList(value) !== "string", 'JSON like ["proj_a", "proj_b"]'),
+      default: "[]",
     },
     gpus: {
       type: "string",
@@ -182,6 +189,39 @@ export default async function plugin(bb: BbPluginApi) {
     return { target, sources };
   }
 
+  async function projectSettings(): Promise<{ active: string | undefined; listed: string[] }> {
+    const { project, projects } = await settings.get();
+    const listed = parseProjectList(projects);
+    return { active: typeof project === "string" && project !== "" ? project : undefined, listed: typeof listed === "string" ? [] : listed };
+  }
+
+  /** Every tracked research project id, the active one included. */
+  async function researchProjects(): Promise<string[]> {
+    const { active, listed } = await projectSettings();
+    return trackedProjects(active, listed);
+  }
+
+  async function activeProject(): Promise<string | null> {
+    return (await projectSettings()).active ?? null;
+  }
+
+  /** Make `projectId` the active project and track it. Refuses a project without a checkout. */
+  async function useProject(projectId: string): Promise<RepoTarget> {
+    const target = await resolveTarget(projectId, {});
+    const { active, listed } = await projectSettings();
+    const next = selectProject(active, listed, target.projectId);
+    await settings.experimental_set({ project: next.project, projects: JSON.stringify(next.projects) });
+    return target;
+  }
+
+  /** Stop tracking `projectId`. Its running experiments keep being monitored until they report. */
+  async function dropProject(projectId: string): Promise<string | null> {
+    const { active, listed } = await projectSettings();
+    const next = forgetProject(active, listed, projectId);
+    await settings.experimental_set({ project: next.project, projects: JSON.stringify(next.projects) });
+    return next.project;
+  }
+
   async function machineModes(): Promise<Record<string, MachineMode>> {
     const parsed = parseMachineModes((await settings.get()).machineModes);
     return typeof parsed === "string" ? {} : parsed;
@@ -238,6 +278,10 @@ export default async function plugin(bb: BbPluginApi) {
     resolveSources,
     setMachineMode,
     repoDeps,
+    researchProjects,
+    activeProject,
+    useProject,
+    dropProject,
     async experimentSettings() {
       const { baseBranch, model, permissionMode, maxRunsPerGpu, envMode, sharedEnvDir } = await settings.get();
       return {

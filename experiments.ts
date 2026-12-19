@@ -88,6 +88,14 @@ export interface ExperimentSurfaceOptions {
   setMachineMode(machine: string, mode: MachineMode): Promise<Record<string, MachineMode>>;
   repoDeps(target: RepoTarget, signal?: AbortSignal): Promise<RepoDeps>;
   experimentSettings(): Promise<ExperimentSettings>;
+  /** Every tracked research project id, the active one included. */
+  researchProjects(): Promise<string[]>;
+  /** The project the board shows and the CLI defaults to. */
+  activeProject(): Promise<string | null>;
+  /** Make a project active (and tracked). */
+  useProject(projectId: string): Promise<RepoTarget>;
+  /** Stop tracking a project; returns the active project afterwards. */
+  dropProject(projectId: string): Promise<string | null>;
 }
 
 const threadKey = (threadId: string) => `claim/${threadId}`;
@@ -144,7 +152,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
   async function writeRecord(record: ClaimRecord): Promise<void> {
     await kv.set(threadKey(record.threadId), record);
     await kv.set(issueKey(record.repo, record.issue), record.threadId);
-    touchIssue(record.issue);
+    touchIssue(record.repo, record.issue);
     const { threadId, hostId: _host, projectId: _project, ...meta } = record;
     await bb.sdk.threads.updatePluginMetadata({ threadId, set: meta }).catch((error: unknown) => {
       bb.log.warn(`could not mirror metadata to ${threadId}: ${(error as Error).message}`);
@@ -152,18 +160,23 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
     invalidateBoard(threadId);
   }
 
-  // The board's GitHub view is cached briefly; any change we make drops it.
-  let boardCache: { at: number; board: Board } | null = null;
+  // The board's GitHub view is cached briefly, per project; any change we make drops it.
+  const boardCache = new Map<string, { at: number; board: Board }>();
   const BOARD_TTL_MS = 30_000;
   // GitHub's issue list lags a few seconds behind writes, so an issue the
   // plugin just created or relabelled is re-read by number for a while.
   const RECENT_ISSUE_MS = 3 * 60_000;
-  const recentIssues = new Map<number, number>();
-  function touchIssue(issue: number): void {
-    recentIssues.set(issue, Date.now() + RECENT_ISSUE_MS);
+  /** `owner/name#number` → until when it is re-read. */
+  const recentIssues = new Map<string, number>();
+  function touchIssue(repo: string, issue: number): void {
+    recentIssues.set(`${repo}#${issue}`, Date.now() + RECENT_ISSUE_MS);
+  }
+  function invalidateProjects(): void {
+    boardCache.clear();
+    bb.rpc.experimental_invalidate(["board", "projects"]);
   }
   function invalidateBoard(threadId?: string): void {
-    boardCache = null;
+    boardCache.clear();
     bb.rpc.experimental_invalidate(["board", ...(threadId ? [`thread:${threadId}`] : [])]);
   }
 
@@ -924,53 +937,77 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
   // Auto-claim: approved, unclaimed issues, oldest first, while GPUs are free.
 
   const listedIssueSchema = z.array(
-    z.object({ number: z.number(), updatedAt: z.string(), labels: z.array(z.object({ name: z.string() })) }),
+    z.object({ number: z.number(), updatedAt: z.string(), createdAt: z.string().optional(), labels: z.array(z.object({ name: z.string() })) }),
   );
   const BLOCKING_LABELS = new Set(["in-progress", ...VERDICTS, "eval-violation"]);
 
   interface PollResult {
-    claimed: { issue: number; threadId: string | null }[];
-    skipped: { issue: number; reason: string }[];
-    stoppedBecause: string | null;
+    /** More than one project was polled: output names each issue's repo. */
+    multiProject: boolean;
+    claimed: { repo: string; issue: number; threadId: string | null }[];
+    skipped: { repo: string; issue: number; reason: string }[];
+    /** Why claiming stopped, per project that ran out of machines or GPUs. */
+    stopped: { repo: string; reason: string }[];
+    /** Projects that could not be polled. */
+    errors: { project: string; reason: string }[];
   }
 
-  async function pollOnce(target: RepoTarget, dryRun: boolean, signal?: AbortSignal): Promise<PollResult> {
-    const deps = depsFor(target.hostId, signal);
-    const repo = await githubRepo(deps, target.path);
-    const listed = await deps.exec({
-      tool: "gh",
-      args: ["issue", "list", "--repo", repo, "--state", "open", "--label", "hypothesis", "--label", "approved", "--limit", "100", "--json", "number,updatedAt,labels"],
-      cwd: target.path,
-    });
-    if (listed.exitCode !== 0) throw new PluginCliError(`gh issue list failed: ${listed.stderr.trim().split("\n")[0]}`, { code: "gh_failed" });
-    const candidates = listedIssueSchema
-      .parse(JSON.parse(listed.stdout))
-      .filter((issue) => !issue.labels.some((label) => BLOCKING_LABELS.has(label.name)))
-      .sort((a, b) => a.number - b.number);
+  /**
+   * One auto-claim cycle over `targets`: approved, unclaimed issues from every
+   * project, merged oldest first. A project whose machines are busy (or not in
+   * auto mode) stops; the others keep claiming.
+   */
+  async function pollOnce(targets: RepoTarget[], dryRun: boolean, signal?: AbortSignal): Promise<PollResult> {
+    const result: PollResult = { multiProject: targets.length > 1, claimed: [], skipped: [], stopped: [], errors: [] };
+    const candidates: { target: RepoTarget; repo: string; number: number; updatedAt: string; createdAt: string }[] = [];
+    for (const target of targets) {
+      try {
+        const deps = depsFor(target.hostId, signal);
+        const repo = await githubRepo(deps, target.path);
+        const listed = await deps.exec({
+          tool: "gh",
+          args: ["issue", "list", "--repo", repo, "--state", "open", "--label", "hypothesis", "--label", "approved", "--limit", "100", "--json", "number,updatedAt,createdAt,labels"],
+          cwd: target.path,
+        });
+        if (listed.exitCode !== 0) throw new PluginCliError(`gh issue list failed: ${listed.stderr.trim().split("\n")[0]}`, { code: "gh_failed" });
+        for (const issue of listedIssueSchema.parse(JSON.parse(listed.stdout))) {
+          if (issue.labels.some((label) => BLOCKING_LABELS.has(label.name))) continue;
+          candidates.push({ target, repo, number: issue.number, updatedAt: issue.updatedAt, createdAt: issue.createdAt ?? "" });
+        }
+      } catch (error) {
+        if (targets.length === 1) throw error;
+        result.errors.push({ project: target.projectName, reason: (error as Error).message });
+      }
+    }
+    candidates.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.repo.localeCompare(b.repo) || a.number - b.number);
 
-    const result: PollResult = { claimed: [], skipped: [], stoppedBecause: null };
+    const stoppedProjects = new Set<string>();
     for (const issue of candidates) {
+      const { target, repo } = issue;
+      if (stoppedProjects.has(target.projectId)) continue;
       // An issue that failed validation is retried only after someone edits it.
       const skip = await kv.get<{ updatedAt: string; reason: string }>(skipKey(repo, issue.number));
       if (skip !== null && skip !== undefined && skip.updatedAt === issue.updatedAt) {
-        result.skipped.push({ issue: issue.number, reason: `${skip.reason} (unchanged since)` });
+        result.skipped.push({ repo, issue: issue.number, reason: `${skip.reason} (unchanged since)` });
         continue;
       }
       try {
         const claim = await claimIssue(target, issue.number, dryRun, signal, true);
-        result.claimed.push({ issue: issue.number, threadId: claim.threadId });
+        result.claimed.push({ repo, issue: issue.number, threadId: claim.threadId });
         await kv.delete(skipKey(repo, issue.number));
       } catch (error) {
         const code = error instanceof PluginCliError ? error.code : "error";
         if (code === "gpus_busy" || code === "no_auto_machine") {
-          result.stoppedBecause = (error as Error).message;
-          break;
-        }
-        if (code === "already_running" || code === "already_claimed" || code === "claim_lost" || code === "machine_busy" || code === "machine_unknown" || code === "machine_not_auto" || code === "machine_off") {
-          result.skipped.push({ issue: issue.number, reason: (error as Error).message });
+          result.stopped.push({ repo, reason: (error as Error).message });
+          stoppedProjects.add(target.projectId);
+          if (stoppedProjects.size === targets.length) break;
           continue;
         }
-        result.skipped.push({ issue: issue.number, reason: (error as Error).message });
+        if (code === "already_running" || code === "already_claimed" || code === "claim_lost" || code === "machine_busy" || code === "machine_unknown" || code === "machine_not_auto" || code === "machine_off") {
+          result.skipped.push({ repo, issue: issue.number, reason: (error as Error).message });
+          continue;
+        }
+        result.skipped.push({ repo, issue: issue.number, reason: (error as Error).message });
         if (!dryRun) await kv.set(skipKey(repo, issue.number), { updatedAt: issue.updatedAt, reason: (error as Error).message });
       }
       if (dryRun) break; // a dry run cannot reserve a GPU, so it previews only the next claim
@@ -978,14 +1015,42 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
     return result;
   }
 
+  /** The tracked research projects that have a connected machine in auto mode. */
+  async function autoClaimTargets(): Promise<RepoTarget[]> {
+    const targets: RepoTarget[] = [];
+    for (const projectId of await options.researchProjects()) {
+      try {
+        const { target, sources } = await options.resolveSources(projectId, {});
+        if (sources.some((source) => source.mode === "auto" && source.connected)) targets.push(target);
+      } catch (error) {
+        bb.log.warn(`auto-claim: skipping project ${projectId}: ${(error as Error).message}`);
+      }
+    }
+    return targets;
+  }
+
+  /** Every tracked research project that resolves to a checkout; the configuration error when there is none. */
+  async function trackedTargets(ctx: PluginCliContext): Promise<RepoTarget[]> {
+    const targets: RepoTarget[] = [];
+    for (const projectId of await options.researchProjects()) {
+      try {
+        targets.push(await options.resolveTarget(projectId, ctx));
+      } catch (error) {
+        bb.log.warn(`skipping research project ${projectId}: ${(error as Error).message}`);
+      }
+    }
+    return targets.length > 0 ? targets : [await options.resolveTarget(undefined, ctx)];
+  }
+
   bb.background.schedule("auto-claim", "*/5 * * * *", async () => {
     invalidateBoard(); // picks up approvals and edits made on GitHub
-    // Auto-claim runs while at least one machine is in auto mode, and only fills those machines.
-    const { target, sources } = await options.resolveSources(undefined, {});
-    if (!sources.some((source) => source.mode === "auto" && source.connected)) return;
-    const result = await pollOnce(target, false);
-    for (const claim of result.claimed) bb.log.info(`auto-claimed #${claim.issue} → ${claim.threadId}`);
-    for (const skip of result.skipped) bb.log.info(`auto-claim skipped #${skip.issue}: ${skip.reason}`);
+    // Auto-claim covers every tracked project with a machine in auto mode, and only fills those machines.
+    const targets = await autoClaimTargets();
+    if (targets.length === 0) return;
+    const result = await pollOnce(targets, false);
+    for (const claim of result.claimed) bb.log.info(`auto-claimed ${claim.repo}#${claim.issue} → ${claim.threadId}`);
+    for (const skip of result.skipped) bb.log.info(`auto-claim skipped ${skip.repo}#${skip.issue}: ${skip.reason}`);
+    for (const error of result.errors) bb.log.warn(`auto-claim could not poll ${error.project}: ${error.reason}`);
   });
 
   // -------------------------------------------------------------------------
@@ -1091,10 +1156,11 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
   );
 
   async function loadBoard(refresh: boolean): Promise<Board> {
-    if (!refresh && boardCache !== null && Date.now() - boardCache.at < BOARD_TTL_MS) return boardCache.board;
-    const settings = await options.experimentSettings();
+    const active = await options.activeProject();
+    const cached = active === null ? undefined : boardCache.get(active);
+    if (!refresh && cached !== undefined && Date.now() - cached.at < BOARD_TTL_MS) return cached.board;
     const empty = (error: string | null, configured: boolean, repo: string | null = null): Board => ({
-      configured, repo, error, autoClaim: false, machines: [], gpus: [], cards: [], fetchedAt: Date.now(),
+      configured, projectId: active, repo, error, autoClaim: false, machines: [], gpus: [], cards: [], fetchedAt: Date.now(),
     });
     let target: RepoTarget;
     try {
@@ -1117,11 +1183,13 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
     if (listed.exitCode !== 0) return empty(`gh issue list failed: ${listed.stderr.trim().split("\n")[0]}`, true, repo);
     const issues = boardIssueSchema.parse(JSON.parse(listed.stdout));
     const now = Date.now();
-    for (const [number, until] of recentIssues) {
+    for (const [key, until] of recentIssues) {
       if (until < now) {
-        recentIssues.delete(number);
+        recentIssues.delete(key);
         continue;
       }
+      if (!key.startsWith(`${repo}#`)) continue;
+      const number = Number(key.slice(repo.length + 1));
       const viewed = await deps.exec({
         tool: "gh",
         args: ["issue", "view", String(number), "--repo", repo, "--json", "number,title,state,url,author,labels,body"],
@@ -1135,11 +1203,13 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       if (index >= 0) issues.splice(index, 1, ...(isHypothesis ? [fresh.data] : []));
       else if (isHypothesis) issues.push(fresh.data);
     }
-    const records = (await allRecords()).filter((record) => record.repo === repo);
+    const everyRecord = await allRecords();
+    const records = everyRecord.filter((record) => record.repo === repo);
     const cards = buildCards(issues, records, Date.now());
-    const { sources } = await options.resolveSources(undefined, {});
+    const { sources } = await options.resolveSources(target.projectId, {});
     const slots = await slotsFor(target, sources);
-    const running = records.filter((record) => record.status === "running");
+    // Machines are shared between research projects, so a card may be held by another project's experiment.
+    const running = everyRecord.filter((record) => record.status === "running");
     const cards_ = new Map<string, Board["gpus"][number]>();
     for (const slot of slots) {
       const entry = cards_.get(slot.key);
@@ -1147,15 +1217,18 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
         if (!entry.machines.includes(slot.machine)) entry.machines.push(slot.machine);
         continue;
       }
+      const holder = running.find((record) => cardOf(record) === slot.key);
       cards_.set(slot.key, {
         index: slot.gpu,
         name: slot.name,
-        issue: running.find((record) => cardOf(record) === slot.key)?.issue ?? null,
+        issue: holder?.issue ?? null,
+        repo: holder !== undefined && holder.repo !== repo ? holder.repo : null,
         machines: [slot.machine],
       });
     }
     const board: Board = {
       configured: true,
+      projectId: target.projectId,
       repo,
       error: null,
       autoClaim: sources.some((source) => source.mode === "auto" && source.connected),
@@ -1164,7 +1237,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       cards,
       fetchedAt: Date.now(),
     };
-    boardCache = { at: Date.now(), board };
+    boardCache.set(target.projectId, { at: Date.now(), board });
     return board;
   }
 
@@ -1211,30 +1284,30 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       }
       return out;
     },
-    approve: async ({ issue }) => {
-      const target = await options.resolveTarget(undefined, {});
+    approve: async ({ issue, projectId }) => {
+      const target = await options.resolveTarget(projectId, {});
       const deps = depsFor(target.hostId);
       const repo = await githubRepo(deps, target.path);
       const result = await deps.exec({ tool: "gh", args: ["issue", "edit", String(issue), "--repo", repo, "--add-label", "approved"], cwd: target.path });
       if (result.exitCode !== 0) rpcError(`Could not approve #${issue}: ${result.stderr.trim().split("\n")[0]}`);
-      touchIssue(issue);
+      touchIssue(repo, issue);
       invalidateBoard();
       return { ok: true as const, message: `Approved #${issue}.` };
     },
-    claim: async ({ issue }) => {
-      const target = await options.resolveTarget(undefined, {});
+    claim: async ({ issue, projectId }) => {
+      const target = await options.resolveTarget(projectId, {});
       const result = await claimIssue(target, issue, false).catch(rpcError);
       invalidateBoard();
       return { ok: true as const, message: `Claimed #${issue} → thread ${result.threadId}.` };
     },
-    release: async ({ issue, reason }) => {
-      const target = await options.resolveTarget(undefined, {});
-      touchIssue(issue);
+    release: async ({ issue, reason, projectId }) => {
+      const target = await options.resolveTarget(projectId, {});
+      touchIssue(await githubRepo(depsFor(target.hostId), target.path), issue);
       const result = await releaseIssue(target, issue, reason ?? "Released from the Experiments board.").catch(rpcError);
       return { ok: true as const, message: result.message };
     },
-    accept: async ({ issue }) => {
-      const target = await options.resolveTarget(undefined, {});
+    accept: async ({ issue, projectId }) => {
+      const target = await options.resolveTarget(projectId, {});
       const deps = depsFor(target.hostId);
       const repo = await githubRepo(deps, target.path);
       const me = (await deps.exec({ tool: "gh", args: ["api", "user", "--jq", ".login"], cwd: target.path })).stdout.trim();
@@ -1244,7 +1317,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
         cwd: target.path,
       });
       if (result.exitCode !== 0) rpcError(`Could not close #${issue}: ${result.stderr.trim().split("\n")[0]}`);
-      touchIssue(issue);
+      touchIssue(repo, issue);
       invalidateBoard();
       void cleanupOnce(false, false).catch(() => undefined);
       return { ok: true as const, message: `Accepted #${issue}; its thread and worktree are being cleaned up.` };
@@ -1254,8 +1327,34 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       invalidateBoard();
       return { ok: true as const, message: `${machine} is now in ${mode} mode.` };
     },
+    projects: async () => {
+      const tracked = await options.researchProjects();
+      const all = (await bb.sdk.projects.list().catch(() => [])) as { id: string; name: string; kind: string; sources: unknown[] }[];
+      const nameOf = (id: string) => all.find((project) => project.id === id)?.name ?? id;
+      return {
+        active: await options.activeProject(),
+        tracked: tracked.map((id) => ({ id, name: nameOf(id) })),
+        others: all
+          .filter((project) => project.kind === "standard" && project.sources.length > 0 && !tracked.includes(project.id))
+          .map((project) => ({ id: project.id, name: project.name })),
+      };
+    },
+    select_project: async ({ projectId }) => {
+      const target = await options.useProject(projectId).catch(rpcError);
+      invalidateProjects();
+      return { ok: true as const, message: `Showing ${target.projectName}.` };
+    },
+    forget_project: async ({ projectId }) => {
+      const running = (await allRecords()).filter((record) => record.projectId === projectId && record.status === "running").length;
+      await options.dropProject(projectId);
+      invalidateProjects();
+      return {
+        ok: true as const,
+        message: `No longer tracking that project${running > 0 ? `; its ${running} running experiment(s) keep going until they report` : ""}.`,
+      };
+    },
     create_hypothesis: async (input) => {
-      const target = await options.resolveTarget(undefined, {});
+      const target = await options.resolveTarget(input.projectId, {});
       const deps = depsFor(target.hostId);
       const repo = await githubRepo(deps, target.path);
       const body = issueBodyFrom({
@@ -1277,7 +1376,7 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       const url = result.stdout.trim().split("\n").at(-1) ?? "";
       const number = Number(/\/issues\/(\d+)/.exec(url)?.[1] ?? NaN);
       if (!Number.isFinite(number)) rpcError(`gh did not return an issue URL: ${url}`);
-      touchIssue(number);
+      touchIssue(repo, number);
       invalidateBoard();
       return { issue: number, url };
     },
@@ -1287,10 +1386,13 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
   // CLI.
 
   function formatPoll(result: PollResult, dryRun: boolean): string {
+    // With one project the issue number is enough; with several, name the repo.
+    const ref = (repo: string, issue: number) => (result.multiProject ? `${repo}#${issue}` : `#${issue}`);
     const lines = [
-      ...result.claimed.map((claim) => (dryRun ? `would claim #${claim.issue}` : `claimed #${claim.issue} → ${claim.threadId}`)),
-      ...result.skipped.map((skip) => `skipped #${skip.issue}: ${skip.reason}`),
-      ...(result.stoppedBecause ? [`stopped: ${result.stoppedBecause}`] : []),
+      ...result.claimed.map((claim) => (dryRun ? `would claim ${ref(claim.repo, claim.issue)}` : `claimed ${ref(claim.repo, claim.issue)} → ${claim.threadId}`)),
+      ...result.skipped.map((skip) => `skipped ${ref(skip.repo, skip.issue)}: ${skip.reason}`),
+      ...result.stopped.map((stop) => `stopped${result.multiProject ? ` ${stop.repo}` : ""}: ${stop.reason}`),
+      ...result.errors.map((error) => `could not poll ${error.project}: ${error.reason}`),
     ];
     return lines.length === 0 ? "Nothing to claim: no approved, unclaimed hypothesis issues." : lines.join("\n");
   }
@@ -1322,16 +1424,16 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
     }),
 
     poll: cliCommand({
-      summary: "Claim approved, unclaimed hypothesis issues now, oldest first, while GPUs are free",
-      description: "The same cycle the auto-claim schedule runs every 5 minutes while a machine is in auto mode; it only fills auto machines. Issues that fail validation are skipped until they are edited.",
+      summary: "Claim approved, unclaimed hypothesis issues now, oldest first across research projects, while GPUs are free",
+      description: "The same cycle the auto-claim schedule runs every 5 minutes while a machine is in auto mode; it only fills auto machines. Without --project it covers every tracked research project (`bb hypothesis projects`), oldest issue first. Issues that fail validation are skipped until they are edited.",
       options: {
         project: projectOption,
         "dry-run": { type: "boolean", description: "Show the next issue that would be claimed; change nothing" },
         json,
       },
       async run(input, ctx) {
-        const target = await options.resolveTarget(input.options.project, ctx);
-        const result = await pollOnce(target, input.options["dry-run"], ctx.signal);
+        const targets = input.options.project !== undefined ? [await options.resolveTarget(input.options.project, ctx)] : await trackedTargets(ctx);
+        const result = await pollOnce(targets, input.options["dry-run"], ctx.signal);
         return { exitCode: 0, stdout: input.options.json ? JSON.stringify(result) : formatPoll(result, input.options["dry-run"]) };
       },
     }),
@@ -1535,12 +1637,17 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
         if (!(MACHINE_MODES as readonly string[]).includes(mode)) {
           throw new PluginCliError(`"${input.positionals.mode}" is not a mode.`, { code: "invalid_mode", hint: `Use one of: ${MACHINE_MODES.join(", ")}.` });
         }
-        const { sources } = await options.resolveSources(input.options.project, ctx);
-        const known = sources.map((source) => source.machine);
-        if (!known.includes(input.positionals.machine)) {
+        // Modes are per machine, shared by every research project: accept a machine with a checkout of any of them.
+        const projectIds = input.options.project !== undefined ? [input.options.project] : await options.researchProjects();
+        const known = new Set<string>();
+        for (const projectId of projectIds.length > 0 ? projectIds : [undefined]) {
+          const { sources } = await options.resolveSources(projectId, ctx);
+          for (const source of sources) known.add(source.machine);
+        }
+        if (!known.has(input.positionals.machine)) {
           throw new PluginCliError(`No checkout of the research repo on "${input.positionals.machine}".`, {
             code: "unknown_machine",
-            hint: `Machines with a checkout: ${known.join(", ") || "none"}.`,
+            hint: `Machines with a checkout: ${[...known].join(", ") || "none"}.`,
           });
         }
         const modes = await options.setMachineMode(input.positionals.machine, mode);
@@ -1555,6 +1662,67 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
       },
     }),
 
+    projects: cliCommand({
+      summary: "List the tracked research projects; the active one (marked *) is what the board shows and commands default to",
+      description:
+        "Every tracked project is auto-claimed and monitored. Switch with `bb hypothesis projects use <project-id>` or the switcher on the Experiments board.",
+      options: { json },
+      async run(input) {
+        const tracked = await options.researchProjects();
+        const active = await options.activeProject();
+        const rows = await Promise.all(
+          tracked.map(async (id) => {
+            const project = await bb.sdk.projects.get({ projectId: id }).catch(() => null);
+            const running = (await allRecords()).filter((record) => record.projectId === id && record.status === "running").length;
+            return { id, name: project?.name ?? null, active: id === active, running };
+          }),
+        );
+        if (input.options.json) return { exitCode: 0, stdout: JSON.stringify(rows) };
+        if (rows.length === 0) return { exitCode: 0, stdout: "No research project yet. Add one with `bb hypothesis projects use <project-id>`." };
+        return {
+          exitCode: 0,
+          stdout: rows
+            .map((row) => `${row.active ? "*" : " "} ${row.id.padEnd(24)} ${(row.name ?? "(project not found)").padEnd(20)} ${row.running} running`)
+            .join("\n"),
+        };
+      },
+    }),
+
+    "projects use": cliCommand({
+      summary: "Make a project the active research project (and track it): the board shows it and commands default to it",
+      positionals: [{ name: "project", description: "bb project id (`bb project list`)", required: true }],
+      options: { json },
+      async run(input) {
+        const target = await options.useProject(input.positionals.project);
+        invalidateProjects();
+        return {
+          exitCode: 0,
+          stdout: input.options.json ? JSON.stringify(target) : `Active research project: ${target.projectName} (${target.projectId}). Other tracked projects stay live.`,
+        };
+      },
+    }),
+
+    "projects remove": cliCommand({
+      summary: "Stop tracking a research project: no more auto-claim there. Its running experiments keep going until they report",
+      positionals: [{ name: "project", description: "bb project id", required: true }],
+      options: { json },
+      async run(input) {
+        const tracked = await options.researchProjects();
+        if (!tracked.includes(input.positionals.project)) {
+          throw new PluginCliError(`${input.positionals.project} is not a tracked research project.`, {
+            code: "not_tracked",
+            hint: `Tracked: ${tracked.join(", ") || "none"}.`,
+          });
+        }
+        const active = await options.dropProject(input.positionals.project);
+        invalidateProjects();
+        return {
+          exitCode: 0,
+          stdout: input.options.json ? JSON.stringify({ active }) : `No longer tracking ${input.positionals.project}. Active project: ${active ?? "none"}.`,
+        };
+      },
+    }),
+
     status: cliCommand({
       summary: "List experiments: status or verdict, GPU, budget used, active runs and thread",
       options: { json, all: { type: "boolean", description: "Include released claims" } },
@@ -1563,12 +1731,13 @@ export function registerExperiments(options: ExperimentSurfaceOptions): Record<s
         if (input.options.json) return { exitCode: 0, stdout: JSON.stringify(records) };
         if (records.length === 0) return { exitCode: 0, stdout: "No experiments yet. Claim one with `bb hypothesis claim <issue>`." };
         const now = Date.now();
+        const manyRepos = new Set(records.map((record) => record.repo)).size > 1;
         return {
           exitCode: 0,
           stdout: records
             .map((record) =>
               [
-                `#${record.issue}`.padEnd(6),
+                manyRepos ? `${record.repo}#${record.issue}`.padEnd(30) : `#${record.issue}`.padEnd(6),
                 `${record.verdict ?? record.status}${record.closedBy === "watchdog" || record.closedBy === "failure" ? `(${record.closedBy})` : ""}`.padEnd(14),
                 `GPU ${record.gpu ?? "-"}`.padEnd(6),
                 `${formatHours(usedHours(record.runs, now))}/${record.budgetHours}h`.padEnd(10),

@@ -53,7 +53,7 @@ describe("board RPC", () => {
     await plugin(bb);
     const before = (await harness.behavior.callRpc("board", { refresh: false })) as { cards: { issue: number; column: string }[]; gpus: unknown[] };
     expect(before.cards.map((card) => [card.issue, card.column])).toEqual([[8, "to-approve"], [7, "queued"], [6, "done"]]);
-    expect(before.gpus).toEqual([{ index: 0, name: "NVIDIA GeForce RTX 5070 Ti", issue: null, machines: ["host_gpu"] }]);
+    expect(before.gpus).toEqual([{ index: 0, name: "NVIDIA GeForce RTX 5070 Ti", issue: null, repo: null, machines: ["host_gpu"] }]);
 
     await harness.behavior.callRpc("claim", { issue: 7 });
     expect(harness.inspection.experimental_rpcInvalidations.some((tags) => tags?.includes("board"))).toBe(true);

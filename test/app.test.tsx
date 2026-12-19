@@ -14,11 +14,12 @@ const card = (issue: number, column: Board["cards"][number]["column"], extra: Pa
 
 const board: Board = {
   configured: true,
+  projectId: null,
   repo: "baal-org/baal",
   error: null,
   autoClaim: false,
   machines: [{ name: "cachyos", mode: "manual", connected: true, isDefault: true }],
-  gpus: [{ index: 0, name: "RTX 5070 Ti", issue: 306, machines: ["cachyos"] }],
+  gpus: [{ index: 0, name: "RTX 5070 Ti", issue: 306, repo: null, machines: ["cachyos"] }],
   cards: [
     card(307, "to-approve"),
     card(308, "queued"),
@@ -59,6 +60,51 @@ describe("Experiments board", () => {
     fireEvent.click(slot.getByRole("button", { name: /Approve/ }));
     await slot.findByText("Idea 307");
     expect(calls).toEqual([["set_machine_mode", { machine: "cachyos", mode: "off" }], ["approve", { issue: 307 }]]);
+    slot.lifecycle.unmount();
+  });
+
+  it("switches research projects, and scopes actions to the project the board shows", async () => {
+    const calls: unknown[] = [];
+    const slot = renderSlot(app.navPanels[0]!, { subPath: "" }, {
+      rpc: {
+        board: () => ({ ...board, projectId: "proj_baal" }),
+        projects: () => ({
+          active: "proj_baal",
+          tracked: [{ id: "proj_baal", name: "baal" }, { id: "proj_vision", name: "vision" }],
+          others: [{ id: "proj_notes", name: "notes" }],
+        }),
+        select_project: (input: unknown) => {
+          calls.push(["select_project", input]);
+          return { ok: true, message: "Showing vision." };
+        },
+        forget_project: (input: unknown) => {
+          calls.push(["forget_project", input]);
+          return { ok: true, message: "No longer tracking that project." };
+        },
+        approve: (input: unknown) => {
+          calls.push(["approve", input]);
+          return { ok: true, message: "Approved #307." };
+        },
+      },
+    });
+    const picker = (await slot.findByRole("combobox", { name: "Research project" })) as HTMLSelectElement;
+    expect(picker.value).toBe("proj_baal");
+    expect(Array.from(picker.options).map((option) => option.textContent)).toEqual(["baal", "vision", "+ notes"]);
+
+    fireEvent.change(picker, { target: { value: "proj_vision" } });
+    await slot.findByText("Idea 307");
+    fireEvent.change(picker, { target: { value: "add:proj_notes" } });
+    await slot.findByText("Idea 307");
+    fireEvent.click(slot.getByRole("button", { name: "Stop tracking baal" }));
+    await slot.findByText("Idea 307");
+    fireEvent.click(slot.getByRole("button", { name: /Approve/ }));
+    await slot.findByText("Idea 307");
+    expect(calls).toEqual([
+      ["select_project", { projectId: "proj_vision" }],
+      ["select_project", { projectId: "proj_notes" }],
+      ["forget_project", { projectId: "proj_baal" }],
+      ["approve", { issue: 307, projectId: "proj_baal" }],
+    ]);
     slot.lifecycle.unmount();
   });
 

@@ -18,10 +18,10 @@ What the plugin enforces, rather than asks for:
 | | |
 | --- | --- |
 | `RESEARCH.md` (in the research repo) | Commands, editable and protected paths, environment `setup`, shared `data_dir`, W&B project, default budget. Frontmatter is enforced; the prose goes to the agent. |
-| `bb hypothesis …` | `doctor`, `init`, `check`, `claim`, `poll`, `release`, `status`, `env`, `ledger`, `cleanup`. See [skills/hypothesis/SKILL.md](skills/hypothesis/SKILL.md). |
+| `bb hypothesis …` | `doctor`, `init`, `check`, `claim`, `poll`, `release`, `status`, `projects`, `machines`, `env`, `ledger`, `cleanup`. See [skills/hypothesis/SKILL.md](skills/hypothesis/SKILL.md). |
 | Agent tools | `hypothesis_spec`, `hypothesis_run`, `hypothesis_runs`, `hypothesis_stop_run`, `hypothesis_report`, only in experiment threads. |
 | UI | The **Experiments** board in the sidebar, a **Hypothesis** section in each experiment thread's context card, and a badge on experiment rows. |
-| Schedules | Budget monitor and run wake-ups (every minute), auto-claim (every 5 minutes, off by default), cleanup of accepted experiments (every 10 minutes). |
+| Schedules | Budget monitor and run wake-ups (every minute), auto-claim across every tracked research project (every 5 minutes, only on machines in `auto` mode), cleanup of accepted experiments (every 10 minutes). |
 
 ## Layout
 
@@ -29,7 +29,7 @@ What the plugin enforces, rather than asks for:
 - `experiments.ts`: claims, runs, budget, environments, watchdog, board RPC, the remaining commands and agent tools.
 - `host.ts`, `contract.ts`, `lib/runs-host.ts`: the host-side helper that runs `gh`, `git`, `nvidia-smi` and experiment runs (no shell).
 - `app.tsx`, `rpc-contract.ts`, `components/`: the frontend.
-- `lib/`: pure logic (parsing, budget, globs, environments, watchdog, board columns), unit-tested in `test/`.
+- `lib/`: pure logic (parsing, budget, globs, environments, watchdog, board columns, tracked projects), unit-tested in `test/`.
 
 ## Install
 
