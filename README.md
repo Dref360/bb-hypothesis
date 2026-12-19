@@ -2,6 +2,8 @@
 
 A [bb](https://getbb.app) plugin that turns pre-registered GitHub issues into agent-run experiments.
 
+**Documentation: [dref360.github.io/bb-hypothesis](https://dref360.github.io/bb-hypothesis/)** (source in [`docs/`](docs/); `cd docs && npm install && npm run dev` to preview).
+
 A researcher files an issue that states a **hypothesis**, the **metric and slice**, and the **success bar**. After a human approves it, the plugin claims it, starts a Claude Code thread in its own worktree, and the agent tests the claim. The verdict (`confirmed`, `refuted` or `inconclusive`) comes back as a comment and a label on the issue, so the issue list is the hypothesis registry, the lock, and the record of negative results.
 
 What the plugin enforces, rather than asks for:
