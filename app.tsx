@@ -37,6 +37,7 @@ import { cn } from "@/lib/utils";
 import { COLUMNS, rpcContract, type Board, type Card, type Column, type ThreadExperiment } from "./rpc-contract";
 
 const PLUGIN_ID = "hypothesis";
+const DOCS_URL = "https://dref360.github.io/bb-hypothesis/";
 
 const COLUMN_TITLES: Record<Column, { title: string; hint: string }> = {
   "to-approve": { title: "To approve", hint: "Filed, waiting for a human to triage" },
@@ -481,21 +482,27 @@ function ExperimentsBoard() {
 
 function BoardHeader() {
   const rpc = useRpc<typeof rpcContract>();
+  const navigate = useBbNavigate();
   const [refreshing, setRefreshing] = useState(false);
   return (
-    <HintButton
-      size="sm"
-      variant="ghost"
-      disabled={refreshing}
-      hint="Re-read GitHub now"
-      onClick={async () => {
-        setRefreshing(true);
-        await rpc.call("board", { refresh: true }).catch((error: unknown) => toast.error(String(error)));
-        setRefreshing(false);
-      }}
-    >
-      <Icon name="RotateCcw" className={cn(refreshing && "animate-spin")} /> Refresh
-    </HintButton>
+    <div className="flex items-center gap-1">
+      <HintButton size="sm" variant="ghost" hint="Open the bb Hypothesis documentation" onClick={() => navigate.openUrl(DOCS_URL)}>
+        <Icon name="FileText" /> Docs
+      </HintButton>
+      <HintButton
+        size="sm"
+        variant="ghost"
+        disabled={refreshing}
+        hint="Re-read GitHub now"
+        onClick={async () => {
+          setRefreshing(true);
+          await rpc.call("board", { refresh: true }).catch((error: unknown) => toast.error(String(error)));
+          setRefreshing(false);
+        }}
+      >
+        <Icon name="RotateCcw" className={cn(refreshing && "animate-spin")} /> Refresh
+      </HintButton>
+    </div>
   );
 }
 
