@@ -46,7 +46,7 @@ Experiments can run on any connected bb machine with a checkout of the research 
 
 ## Configuration
 
-- `bb plugin config hypothesis set project <project-id>`: the active research project, a bb project whose default source folder is the research repo. Required.
+- `project`: the active research project, a bb project whose default source folder is the research repo. Required. Users pick it in the Experiments board's project picker; from a terminal, `bb hypothesis projects use <project-id>`.
 - `projects` (JSON list, default `[]`): every tracked research project; the active one is always included. All are auto-claimed (oldest approved issue first, across projects) and monitored, and they share the machines' GPUs. Switch with the project picker on the Experiments board or `bb hypothesis projects use <id>`.
 - `bb plugin config hypothesis set gpus "0,1"`: GPU device indices, one experiment per GPU. Leave it empty to auto-detect with `nvidia-smi`.
 - `bb plugin config hypothesis set baseBranch <branch>`: the branch experiment worktrees start from and `RESEARCH.md` is read from. Empty means the repo's default branch.

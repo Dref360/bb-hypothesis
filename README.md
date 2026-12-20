@@ -47,18 +47,18 @@ npm install --include=dev
 bb plugin install .
 ```
 
-Then point it at the research repo and check everything:
+Then open **Experiments** in the bb sidebar and pick the research repo's project in the project picker (under **Add a research project**). If `RESEARCH.md` is not on the default branch, set **Base branch** in **Settings → Installed plugins → Hypothesis**. Then check everything:
 
 ```sh
-bb plugin config hypothesis set project <project-id>
-bb plugin config hypothesis set baseBranch <branch-with-RESEARCH.md>   # empty: the default branch
 bb hypothesis doctor
 bb hypothesis init      # only for a repo that has no issue template, labels or RESEARCH.md yet
 ```
 
+From a terminal instead: `bb hypothesis projects use <project-id>` and `bb plugin config hypothesis set baseBranch <branch>`.
+
 Requirements on the research machine: `git`, the GitHub CLI logged in (`gh auth login`), NVIDIA drivers for GPU slots, and whatever `RESEARCH.md`'s `setup` uses (e.g. `uv`). Everything the plugin does on GitHub appears under the `gh` account.
 
-`bb plugin remove hypothesis` deletes the plugin's settings and schedules but keeps its claim records, so reinstalling only needs the `config` lines again.
+`bb plugin remove hypothesis` deletes the plugin's settings and schedules but keeps its claim records, so reinstalling only needs the project picked again.
 
 ## Develop
 

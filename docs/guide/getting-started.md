@@ -33,21 +33,26 @@ An **Experiments** entry appears in the bb sidebar.
 
 ## 2. Point it at your research repo
 
-The plugin works on one bb project: the one whose default source folder is the research repo. If the repo is not a bb project yet, create one, then note its ID:
+The plugin works on bb projects whose default source folder is a research repo. If the repo is not in bb yet, add it as a project first.
 
+1. Open **Experiments** in the bb sidebar.
+2. In the project picker at the top left, choose your research repo under **Add a research project**. The board switches to it.
+3. If `RESEARCH.md` lives on a branch other than the repo's default, set **Base branch** under **Settings → Installed plugins → Hypothesis**.
+
+You can add more research repos the same way later; see [Several research projects](./projects).
+
+::: details From a terminal
 ```sh
-bb project create --name my-research --root ~/code/my-research   # skip if it already exists
+bb project create --name my-research --root ~/code/my-research   # only if it is not a bb project yet
 bb project list                                                 # copy the project ID
+bb hypothesis projects use <project-id>
+bb plugin config hypothesis set baseBranch main   # empty = the repo's default branch
 ```
-
-Configure the plugin:
-
-```sh
-bb plugin config hypothesis set project <project-id>
-bb plugin config hypothesis set baseBranch main   # the branch with RESEARCH.md; empty = the repo's default branch
-```
+:::
 
 ## 3. Run the doctor
+
+Run it in a terminal, or ask an agent in any bb thread of the project to run it and fix what it reports:
 
 ```sh
 bb hypothesis doctor
@@ -117,30 +122,30 @@ Run `bb hypothesis doctor` again: everything should be ✓.
 
 ## 6. File your first hypothesis
 
-Open **Experiments → New hypothesis** in bb, or **New issue → Hypothesis** on GitHub. See [Write a hypothesis](./writing-hypotheses) for what makes a good one. Before filing, check it has not been tried:
+On the Experiments board, click **New hypothesis** and fill in the form (or use **New issue → Hypothesis** on GitHub). See [Write a hypothesis](./writing-hypotheses) for what makes a good one.
 
-```sh
-bb hypothesis ledger "mosaic"
-```
+Before filing, check it has not been tried: the board's **Done** column holds every verdict, and the filter searches them. From a terminal, `bb hypothesis ledger "mosaic"` searches all of them, closed or not.
 
 ## 7. Approve and start it
 
-Approval is the human triage step. On the board, click **Approve** on the card (or add the `approved` label on GitHub), then **Start now**. From a terminal:
+Approval is the human triage step. On the board:
 
+1. Click **Approve** on the card in *To approve*. It moves to *Queued*.
+2. Click **Start now**. (A machine in `auto` mode starts queued issues by itself within 5 minutes.)
+
+The issue gets `in-progress` and a claim comment, and the card moves to *Running*. Click **Thread** on the card to watch the agent work. The thread's context card shows the locked success bar, budget used, runs and GPU.
+
+::: details From a terminal
 ```sh
 bb hypothesis claim 42 --dry-run   # check without changing anything
 bb hypothesis claim 42
+bb hypothesis status               # every experiment: status, GPU, budget, active runs
 ```
-
-The issue gets `in-progress` and a claim comment, and a new thread appears under Experiments. Open it to watch the agent work. The thread's context card shows the locked success bar, budget used, runs and GPU.
-
-```sh
-bb hypothesis status   # every experiment: status, GPU, budget, active runs
-```
+:::
 
 ## 8. Review the verdict
 
-When the agent reports, the card moves to *Needs review* and the issue gets a comment with the verdict, the run table, the budget used, and a link to the pushed branch `hypothesis/42-<slug>`. Read it, check the W&B runs (grouped under `issue-42`), and close the issue (**Accept** on the board). The plugin cleans up the thread and worktree within 10 minutes.
+When the agent reports, the card moves to *Needs review* and the issue gets a comment with the verdict, the run table, the budget used, and a link to the pushed branch `hypothesis/42-<slug>`. Click **Verdict** on the card to read it, check the W&B runs (grouped under `issue-42`), then click **Accept** to close the issue. The plugin cleans up the thread and worktree within 10 minutes.
 
 ## Next steps
 

@@ -66,15 +66,15 @@ describe("server", () => {
     const { bb, harness } = setup({});
     dispose = () => harness.lifecycle.dispose();
     await plugin(bb);
-    expect(harness.inspection.needsConfigurationMessages[0]).toMatch(/set project/);
+    expect(harness.inspection.needsConfigurationMessages[0]).toMatch(/project picker.*projects use <project-id>/);
     const result = await harness.behavior.runCli(["doctor", "--json"], { projectId: "proj_badge" });
     expect(result.exitCode).not.toBe(0);
     expect(JSON.parse(result.stdout ?? "{}")).toMatchObject({ ok: false, error: { code: "not_configured" } });
-    expect(result.stderr).toMatch(/set project proj_badge/);
+    expect(result.stderr).toMatch(/projects use proj_badge/);
 
     // The personal project (or any unknown one) is never suggested.
     const personal = await harness.behavior.runCli(["doctor"], { projectId: "proj_personal" });
-    expect(personal.stderr).toMatch(/set project <project-id>, or pass --project/);
+    expect(personal.stderr).toMatch(/projects use <project-id>, or pass --project/);
   });
 
   it("init writes into the project's default source on its host", async () => {

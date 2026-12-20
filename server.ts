@@ -25,7 +25,7 @@ import {
   type RepoTarget,
 } from "./lib/workspace.ts";
 
-const CONFIGURE_HINT = "bb plugin config hypothesis set project <project-id>";
+const CONFIGURE_HINT = "bb hypothesis projects use <project-id>";
 
 const json = { type: "boolean", description: "Print machine-readable JSON" } as const;
 const projectOption = {
@@ -117,7 +117,7 @@ export default async function plugin(bb: BbPluginApi) {
   const initial = await settings.get();
   if (initial.project === undefined || initial.project === "") {
     bb.status.needsConfiguration(
-      `Pick the bb project that holds the research repo: ${CONFIGURE_HINT}`,
+      `Pick the bb project that holds the research repo in the Experiments board's project picker, or run ${CONFIGURE_HINT}`,
     );
   }
 

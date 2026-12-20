@@ -498,6 +498,7 @@ function ExperimentsBoard() {
       <div className="mx-auto max-w-xl space-y-2 p-5 text-sm">
         <ProjectSwitcher />
         <p className="font-medium">{board.configured ? "The board could not read GitHub." : "Pick the research project first."}</p>
+        {board.configured ? null : <p className="text-muted-foreground">Choose the bb project that holds your research repo in the picker above.</p>}
         <p className="text-muted-foreground">{board.error}</p>
         <p className="text-muted-foreground">
           Run <code>bb hypothesis doctor</code> in a thread for the full checklist.

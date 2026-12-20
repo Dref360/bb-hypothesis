@@ -25,24 +25,16 @@ Skip this if the machine already shows up in `bb machine list`.
 
 Remote machines connect to the machine that runs the bb server, so the server must be reachable from them: pair **bb Connect**, or configure a direct URL such as a private Tailscale Serve URL.
 
-Then create a manual machine from any terminal connected to your bb (or from **Settings → Machines** in the app):
+Then add it in **Settings → Machines** in the bb app and follow the enrollment steps there: bb gives you a command to run **on the new machine**. Give the machine a short, memorable name; it is what you will type in `runs-on:` labels, and what the board's machine chips show. It should show as connected in **Settings → Machines**.
 
+::: details From a terminal
 ```sh
-bb machine create --provider manual --no-wait --json
-```
-
-The output carries the enrollment command. Run it **on the new machine**; it uses a private bootstrap bundle, for example:
-
-```sh
-bb machine enroll --bootstrap-file ./bootstrap.json
-```
-
-Give it a short, memorable name; it is what you will type in `runs-on:` labels and mode commands:
-
-```sh
+bb machine create --provider manual --no-wait --json   # prints the enrollment command
+bb machine enroll --bootstrap-file ./bootstrap.json    # run this on the new machine
 bb machine rename <id> gpu-server
-bb machine list        # gpu-server should be "connected"
+bb machine list                                        # gpu-server should be "connected"
 ```
+:::
 
 ## 2. Prepare the machine
 
@@ -90,11 +82,9 @@ The `gpus` setting applies to the default checkout only. Other machines auto-det
 | `manual` (default) | Only takes experiments a human starts (**Start now** on the board, or `bb hypothesis claim`). |
 | `off` | Never used. |
 
-```sh
-bb hypothesis machines set gpu-server auto
-```
+Click the machine's chip on the Experiments board to cycle its mode: `auto` → `manual` → `off`. New machines start in `manual`. A mode change never stops an experiment already running.
 
-Or click the machine chip on the Experiments board. Machines not listed are `manual`. A mode change never stops an experiment already running.
+From a terminal: `bb hypothesis machines set gpu-server auto`.
 
 ::: tip A sensible setup
 Put shared GPU servers in `auto` so the approved queue drains overnight, keep your own workstation in `manual` so it only runs what you start, and set a laptop without a GPU to `off`.
@@ -106,5 +96,5 @@ Add the label `runs-on:<machine>` to an issue, e.g. `runs-on:gpu-server`. A clai
 
 ## Remove a machine from the pool
 
-- Temporarily: `bb hypothesis machines set gpu-server off`.
+- Temporarily: click its chip on the board until it shows `off` (or `bb hypothesis machines set gpu-server off`).
 - Permanently: remove its project source (`bb project source` subcommands, or the project's settings in bb). Let its running experiments report, or `bb hypothesis release` them, first.

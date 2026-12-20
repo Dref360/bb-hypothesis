@@ -24,7 +24,7 @@ Every command accepts `--project <project-id>` to target a project other than th
 
 ## Plugin settings
 
-Set with `bb plugin config hypothesis set <key> <value>`.
+Edit them in **Settings → Installed plugins → Hypothesis**, or with `bb plugin config hypothesis set <key> <value>`. `project`, `projects` and `machineModes` are easier to change from the Experiments board: the project picker and the machine chips.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ Set with `bb plugin config hypothesis set <key> <value>`.
 | `projects` | `[]` | JSON list of tracked research project ids. All are auto-claimed and monitored. See [Several research projects](/guide/projects). |
 | `baseBranch` | repo default | Branch worktrees start from and `RESEARCH.md` is read from. |
 | `gpus` | auto-detect | GPU indices for the default checkout, e.g. `"0,1"`. Other machines always auto-detect. |
-| `machineModes` | `{}` | JSON map of machine name → `auto` / `manual` / `off`. Unlisted machines are `manual`. Prefer `bb hypothesis machines set`. |
+| `machineModes` | `{}` | JSON map of machine name → `auto` / `manual` / `off`. Unlisted machines are `manual`. Click a machine chip on the board, or `bb hypothesis machines set`. |
 | `maxRunsPerGpu` | `1` | Runs allowed at once on one GPU, across all experiments. |
 | `envMode` | `shared` | `shared` (build one environment, reuse it) or `per-worktree` (each experiment builds its own). |
 | `sharedEnvDir` | `<repo>/.venv` | Where the shared environment lives. |
