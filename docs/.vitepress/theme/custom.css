@@ -1,0 +1,6 @@
+/* Mermaid sizes each label box for its own line height; VitePress's article
+   paragraph styles (taller lines, margins) would overflow it and clip the last line. */
+.vp-doc .mermaid p {
+  margin: 0;
+  line-height: 1.5;
+}

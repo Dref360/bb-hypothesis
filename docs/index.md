@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: bb Hypothesis
-  text: Pre-registered ML experiments, run by agents
-  tagline: File a hypothesis as a GitHub issue. Approve it. A Claude Code agent tests it on your GPUs and posts a confirmed, refuted or inconclusive verdict back on the issue, within a budget it cannot overspend.
+  text: Your research agenda, run by agents, validated by you
+  tagline: Your team decides what to test and what counts as success. Agents run the experiments on your GPUs, within a budget they cannot overspend. Nothing counts until you have reviewed the verdict.
   image:
     src: /flask.svg
     alt: bb Hypothesis
@@ -43,24 +43,25 @@ features:
 ## The loop
 
 ```mermaid
-sequenceDiagram
-    actor R as Researcher
-    participant I as GitHub issue
-    actor H as Human triage
-    participant P as bb Hypothesis
-    participant A as Agent (Claude Code)
-
-    R->>I: Files [H] issue<br/>(claim, metric, success bar)
-    H->>I: Adds approved
-    P->>I: Claims: in-progress, spec locked
-    P->>A: Starts thread with a GPU + worktree
-    loop Within budget
-        A->>P: hypothesis_run
-        P-->>A: Run finished (exit code, log tail)
+flowchart TB
+    subgraph team["👥 1 · The research team decides what to test"]
+        direction LR
+        file["📝 Write a hypothesis<br/>claim · metric · success bar"] --> approve["✅ Approve it"]
     end
-    A->>P: hypothesis_report (verdict)
-    P->>I: Comment + run table,<br/>confirmed / refuted / inconclusive
-    R->>I: Reviews and closes
+    subgraph worker["🤖 2 · A worker owns it: agent + GPU"]
+        direction LR
+        claim["🔒 Claim it<br/>bar locked · GPU reserved"] --> run["🧪 Run experiments<br/>inside the budget"] --> report["📋 Report a verdict<br/>confirmed · refuted · inconclusive"]
+    end
+    subgraph review["👥 3 · The research team accepts the result"]
+        direction LR
+        read["🔎 Read the verdict<br/>runs · budget · branch"] --> close["🏁 Close the issue"]
+    end
+    team -- "label: approved" --> worker
+    worker -- "verdict label + comment" --> review
+
+    style team fill:#6366f114,stroke:#6366f1
+    style review fill:#6366f114,stroke:#6366f1
+    style worker fill:#10b98114,stroke:#10b981
 ```
 
 You write the question and the bar. The plugin holds the agent to both, and the issue keeps the answer.
