@@ -20,8 +20,12 @@ export const cardSchema = z.object({
   successBar: z.string().nullable(),
   threadId: z.string().nullable(),
   gpu: z.number().nullable(),
+  /** Every GPU the running experiment holds; `gpu` is the first. */
+  gpus: z.array(z.number()).default([]),
   /** Machine the experiment runs on, when it is claimed. */
   machine: z.string().nullable().default(null),
+  /** The issue's Sub-project field. */
+  subproject: z.string().nullable().default(null),
   budgetHours: z.number().nullable(),
   usedHours: z.number().nullable(),
   activeRuns: z.number(),
@@ -53,6 +57,8 @@ export const boardSchema = z.object({
     }),
   ),
   cards: z.array(cardSchema),
+  /** Sub-projects the New hypothesis form offers; empty when the repo has a single RESEARCH.md. */
+  subprojects: z.array(z.string()).default([]),
   fetchedAt: z.number(),
 });
 export type Board = z.infer<typeof boardSchema>;
@@ -70,7 +76,10 @@ export const threadExperimentSchema = z.object({
   usedHours: z.number(),
   activeRuns: z.number(),
   totalRuns: z.number(),
+  queuedRuns: z.number().default(0),
   gpu: z.number().nullable(),
+  gpus: z.array(z.number()).default([]),
+  subproject: z.string().nullable().default(null),
   environment: z.string().nullable(),
   commentUrl: z.string().nullable(),
   pushedBranch: z.string().nullable(),
@@ -81,6 +90,7 @@ export type ThreadExperiment = z.infer<typeof threadExperimentSchema>;
 const projectRef = { projectId: z.string().min(1).optional() };
 const issueInput = z.object({ issue: z.number().int().positive(), ...projectRef }).strict();
 const ok = z.object({ ok: z.literal(true), message: z.string() }).strict();
+const assistantStarted = z.object({ ok: z.literal(true), message: z.string(), threadId: z.string(), reused: z.boolean() }).strict();
 
 export const newHypothesisSchema = z
   .object({
@@ -90,6 +100,9 @@ export const newHypothesisSchema = z
     successBar: z.string().trim().min(1).max(3_000),
     baseline: z.string().trim().max(1_000).optional(),
     budgetHours: z.number().positive().max(1_000).optional(),
+    /** Required when the repo has sub-projects. */
+    subproject: z.string().trim().max(64).optional(),
+    gpus: z.number().int().min(1).max(64).optional(),
     notes: z.string().trim().max(5_000).optional(),
     ...projectRef,
   })
@@ -131,4 +144,8 @@ export const rpcContract = defineRpcContract({
   select_project: { input: projectInput, output: ok },
   forget_project: { input: projectInput, output: ok },
   create_hypothesis: { input: newHypothesisSchema, output: z.object({ issue: z.number(), url: z.string() }).strict() },
+  /** Start (or reopen) a thread whose agent sets the project up: doctor, init, RESEARCH.md. */
+  start_setup: { input: z.object({ ...projectRef }).strict(), output: assistantStarted },
+  /** Start (or reopen) a thread whose agent proposes simple first hypotheses and files the ones the user picks. */
+  start_quickstart: { input: z.object({ ...projectRef }).strict(), output: assistantStarted },
 });

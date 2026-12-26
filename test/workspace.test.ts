@@ -105,6 +105,24 @@ describe("doctor", () => {
     expect(statusOf(await runDoctor(gitlab.deps), "git")).toBe("fail");
   });
 
+  it("checks every sub-project, and fails an issue form whose Sub-project dropdown is out of date", async () => {
+    const { issueTemplate } = await import("../lib/issue.ts");
+    const sub = (project: string) => `---\ntrain_cmd: python {config}\neditable: [src/**]\nprotected: [eval.py]\nwandb_project: ${project}\n---\nNotes.`;
+    const files = { "action_recognition/RESEARCH.md": sub("ar"), "pose_estimation/RESEARCH.md": sub("pose") };
+    const git = (args: string[]) =>
+      args[0] === "ls-files" ? ok(Object.keys(files).join("\n")) : args[0] === "rev-parse" ? ok("/repo\n") : ok("git@github.com:acme/research.git\n");
+    const report = async (template: string) => runDoctor(fakeRepo({ files: { ...files, [ISSUE_TEMPLATE_PATH]: template }, handlers: { git } }).deps);
+
+    const stale = await report(issueTemplate());
+    expect(stale.checks.find((check) => check.id === "research")).toMatchObject({ status: "ok", detail: "valid; 2 sub-project(s): action_recognition, pose_estimation" });
+    expect(stale.checks.find((check) => check.id === "template")).toMatchObject({ status: "fail", detail: expect.stringMatching(/has no Sub-project dropdown, but the repo has sub-projects \(action_recognition, pose_estimation\)/) });
+
+    const behind = await report(issueTemplate(["action_recognition"]));
+    expect(behind.checks.find((check) => check.id === "template")?.detail).toMatch(/dropdown lists action_recognition, but the RESEARCH\.md files define action_recognition, pose_estimation/);
+
+    expect(statusOf(await report(issueTemplate(["action_recognition", "pose_estimation"])), "template")).toBe("ok");
+  });
+
   it("uses the gpus setting and fails without GPUs", async () => {
     const pinned = await runDoctor(fakeRepo({ gpuSetting: "1" }).deps);
     expect(pinned.gpus).toEqual([{ index: 1, name: "NVIDIA RTX 4090", uuid: null }]);

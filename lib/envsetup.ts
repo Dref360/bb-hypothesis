@@ -26,6 +26,8 @@ export const envStateSchema = z.object({
   error: z.string().nullable(),
   startedAt: z.number(),
   readyAt: z.number().nullable(),
+  /** RESEARCH.md `env` for the setup steps (cache directories and the like), already filled in. */
+  env: z.record(z.string(), z.string()).default({}),
 });
 export type EnvState = z.infer<typeof envStateSchema>;
 
@@ -45,7 +47,7 @@ export interface BuildSite {
   prefix: string;
 }
 
-export function newBuild(setup: readonly string[], envDir: string, site: BuildSite, now: number, attempts = 1): EnvState {
+export function newBuild(setup: readonly string[], envDir: string, site: BuildSite, now: number, attempts = 1, env: Record<string, string> = {}): EnvState {
   return {
     dir: envDir,
     ...site,
@@ -58,6 +60,7 @@ export function newBuild(setup: readonly string[], envDir: string, site: BuildSi
     error: null,
     startedAt: now,
     readyAt: null,
+    env,
   };
 }
 

@@ -50,6 +50,10 @@ bb plugin config hypothesis set baseBranch main   # empty = the repo's default b
 ```
 :::
 
+::: tip Let an agent do steps 3–5
+Click **Setup** on the Experiments board. It starts a Claude Code thread in the project's checkout that runs the doctor, scaffolds the repo with `init`, studies the code and writes `RESEARCH.md` (or one per sub-project) with you, asking about what it cannot tell from the code: which files are the evaluation, the W&B project, the budget. It checks the result with `bb hypothesis check` and does not commit. Clicking **Setup** again reopens the same thread.
+:::
+
 ## 3. Run the doctor
 
 Run it in a terminal, or ask an agent in any bb thread of the project to run it and fix what it reports:
@@ -73,6 +77,8 @@ This writes `.github/ISSUE_TEMPLATE/hypothesis.yml` and a `RESEARCH.md` skeleton
 ## 5. Fill in `RESEARCH.md`
 
 `RESEARCH.md` is the contract between your repo and the agent. The YAML frontmatter is enforced by the plugin; the prose after it is handed to the agent verbatim, like an onboarding doc for a new researcher.
+
+In a monorepo with several codebases, give each one its own `RESEARCH.md` (or a `subprojects:` entry): see [Sub-projects, commands and GPUs](./subprojects).
 
 ```yaml
 ---
@@ -124,6 +130,10 @@ Run `bb hypothesis doctor` again: everything should be ✓.
 
 On the Experiments board, click **New hypothesis** and fill in the form (or use **New issue → Hypothesis** on GitHub). See [Write a hypothesis](./writing-hypotheses) for what makes a good one.
 
+::: tip Not sure what to try first?
+Click **Quick Start** (on an empty board, or in the board's header). An agent reads the repo, its baseline results and the past verdicts, and proposes 3 to 5 small hypotheses of a few GPU-hours each: usually a check that the baseline reproduces, plus a one-knob change or a cheap ablation. Pick the ones you want and it files them with `bb hypothesis new`. It approves and starts one only if you say so. If the repo is not set up yet, it does the setup with you first.
+:::
+
 Before filing, check it has not been tried: the board's **Done** column holds every verdict, and the filter searches them. From a terminal, `bb hypothesis ledger "mosaic"` searches all of them, closed or not.
 
 ## 7. Approve and start it
@@ -151,5 +161,6 @@ When the agent reports, the card moves to *Needs review* and the issue gets a co
 
 - [Add machines to the pool](./machines) so experiments run on every GPU you have.
 - [Track several research projects](./projects) and switch between them from the board.
+- [Split a monorepo into sub-projects](./subprojects), give commands several arguments, or let an experiment hold several GPUs.
 - Put a machine in `auto` mode so approved issues start without anyone clicking **Start now**.
 - Browse the [reference](../reference) for every command and setting.

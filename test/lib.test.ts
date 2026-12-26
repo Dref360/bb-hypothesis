@@ -1,28 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { FIELD, issueTemplate, parseIssueBody } from "../lib/issue.ts";
+import { FIELD, issueBodyFrom, issueTemplate, parseIssueBody, templateSubprojects } from "../lib/issue.ts";
 import { parseGithubRemote, parseGpuSetting, parseNvidiaSmi } from "../lib/parse.ts";
-import { parseResearchFile } from "../lib/research.ts";
+import { resolveProfiles } from "../lib/profiles.ts";
 import { researchSkeleton } from "../lib/templates.ts";
 import { parse as parseYaml } from "yaml";
 
+const single = (text: string) => resolveProfiles([{ path: "RESEARCH.md", text }]);
+
 describe("RESEARCH.md", () => {
   it("accepts the skeleton init writes, with defaults filled in", () => {
-    const result = parseResearchFile(researchSkeleton("badge-detection"));
+    const result = single(researchSkeleton("badge-detection"));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.config.default_budget_hours).toBe(48);
-    expect(result.config.seeds).toBe(3);
-    expect(result.config.wandb_project).toBe("badge-detection");
-    expect(result.body).toContain("# How to run experiments");
+    expect(result.profiles[0]).toMatchObject({ defaultBudgetHours: 48, seeds: 3, wandbProject: "badge-detection" });
+    expect(result.profiles[0]?.body).toContain("# How to run experiments");
   });
 
   it("requires frontmatter", () => {
-    const result = parseResearchFile("# just prose\n");
-    expect(result.ok).toBe(false);
+    expect(single("# just prose\n").ok).toBe(false);
   });
 
   it("reports every missing field and unknown keys", () => {
-    const result = parseResearchFile("---\ntrain_cmd: x\nbudget: 3\n---\nbody");
+    const result = single("---\ntrain_cmd: x\nbudget: 3\n---\nbody");
     expect(result.ok).toBe(false);
     if (result.ok) return;
     const text = result.errors.join("\n");
@@ -32,9 +31,7 @@ describe("RESEARCH.md", () => {
   });
 
   it("warns when a glob is both editable and protected, and on an empty body", () => {
-    const result = parseResearchFile(
-      "---\ntrain_cmd: t {config}\neval_cmd: e\neditable: [a/**, eval.py]\nprotected: [eval.py]\nwandb_project: p\n---\n",
-    );
+    const result = single("---\ntrain_cmd: t {config}\neval_cmd: e\neditable: [a/**, eval.py]\nprotected: [eval.py]\nwandb_project: p\n---\n");
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.warnings.join(" ")).toMatch(/both editable and protected/);
@@ -42,27 +39,21 @@ describe("RESEARCH.md", () => {
   });
 
   it("accepts a repo whose training run evaluates as it goes", () => {
-    const result = parseResearchFile("---\ntrain_cmd: t {config}\neditable: [a]\nprotected: [b]\nwandb_project: p\n---\nx");
+    const result = single("---\ntrain_cmd: t {config}\neditable: [a]\nprotected: [b]\nwandb_project: p\n---\nx");
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.config.eval_cmd).toBeUndefined();
+    if (result.ok) expect(result.profiles[0]?.commands).toEqual({ train: "t {config}" });
   });
 
   it("accepts run env and rejects bad variable names", () => {
     const base = "---\ntrain_cmd: t\neditable: [a]\nprotected: [b]\nwandb_project: p\n";
-    const ok = parseResearchFile(`${base}env:\n  PYTHONPATH: "{worktree}"\n---\nx`);
-    expect(ok.ok && ok.config.env).toEqual({ PYTHONPATH: "{worktree}" });
-    expect(parseResearchFile(`${base}env:\n  pythonpath: x\n---\nx`).ok).toBe(false);
+    const ok = single(`${base}env:\n  PYTHONPATH: "{worktree}"\n---\nx`);
+    expect(ok.ok && ok.profiles[0]?.env).toEqual({ PYTHONPATH: "{worktree}" });
+    expect(single(`${base}env:\n  pythonpath: x\n---\nx`).ok).toBe(false);
   });
 
   it("validates co-author overrides", () => {
-    const bad = parseResearchFile(
-      "---\ntrain_cmd: t\neval_cmd: e\neditable: [a]\nprotected: [b]\nwandb_project: p\nauthors:\n  jane: jane@example.com\n---\nx",
-    );
-    expect(bad.ok).toBe(false);
-    const good = parseResearchFile(
-      "---\ntrain_cmd: t\neval_cmd: e\neditable: [a]\nprotected: [b]\nwandb_project: p\nauthors:\n  jane: Jane Doe <jane@example.com>\n---\nx",
-    );
-    expect(good.ok).toBe(true);
+    expect(single("---\ntrain_cmd: t\neval_cmd: e\neditable: [a]\nprotected: [b]\nwandb_project: p\nauthors:\n  jane: jane@example.com\n---\nx").ok).toBe(false);
+    expect(single("---\ntrain_cmd: t\neval_cmd: e\neditable: [a]\nprotected: [b]\nwandb_project: p\nauthors:\n  jane: Jane Doe <jane@example.com>\n---\nx").ok).toBe(true);
   });
 });
 
@@ -71,7 +62,25 @@ describe("issue form", () => {
     const form = parseYaml(issueTemplate()) as { labels: string[]; body: { attributes: { label?: string } }[] };
     expect(form.labels).toEqual(["hypothesis"]);
     const labels = form.body.map((item) => item.attributes.label).filter(Boolean);
-    expect(labels).toEqual(Object.values(FIELD));
+    // Without sub-projects there is no Sub-project dropdown.
+    expect(labels).toEqual(Object.values(FIELD).filter((label) => label !== FIELD.subproject));
+    expect(templateSubprojects(issueTemplate())).toBeNull();
+  });
+
+  it("starts with a required Sub-project dropdown when the repo has sub-projects", () => {
+    const template = issueTemplate(["action_recognition", "pose"]);
+    const form = parseYaml(template) as { body: { type: string; id?: string; attributes: { label?: string; options?: string[] }; validations?: { required: boolean } }[] };
+    const first = form.body.find((item) => item.type !== "markdown");
+    expect(first).toMatchObject({ type: "dropdown", id: "subproject", attributes: { label: FIELD.subproject, options: ["action_recognition", "pose"] }, validations: { required: true } });
+    expect(templateSubprojects(template)).toEqual(["action_recognition", "pose"]);
+  });
+
+  it("reads the sub-project and GPUs back from a rendered issue", () => {
+    const spec = { subproject: "pose", hypothesis: "h", metric: "m", successBar: "b", baseline: null, budgetHours: null, gpus: 4, notes: null };
+    expect(parseIssueBody(issueBodyFrom(spec))).toEqual({ ok: true, spec });
+    expect(parseIssueBody(issueBodyFrom({ ...spec, gpus: null })).ok).toBe(true);
+    const bad = issueBodyFrom(spec).replace("### GPUs\n\n4", "### GPUs\n\nfour");
+    expect(parseIssueBody(bad).ok).toBe(false);
   });
 
   const body = [
@@ -88,11 +97,13 @@ describe("issue form", () => {
     expect(result).toEqual({
       ok: true,
       spec: {
+        subproject: null,
         hypothesis: "Mosaic helps occluded badges.",
         metric: "mAP@0.5 on val/occluded",
         successBar: ">= +1.5 pts, mean of 3 seeds",
         baseline: null,
         budgetHours: 24,
+        gpus: null,
         notes: null,
       },
     });

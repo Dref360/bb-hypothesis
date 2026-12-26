@@ -79,9 +79,13 @@ export function preferredMachine(labels: readonly string[]): string | null {
   return label ? label.slice("runs-on:".length).trim() || null : null;
 }
 
-export type SlotChoice =
-  | { ok: true; slot: Slot }
-  | { ok: false; reason: "no-gpus" | "all-busy" | "machine-unknown" | "machine-busy" | "no-auto-machine" | "machine-not-auto" | "machine-off"; message: string };
+type SlotFailure = {
+  ok: false;
+  reason: "no-gpus" | "all-busy" | "machine-unknown" | "machine-busy" | "no-auto-machine" | "machine-not-auto" | "machine-off" | "too-few-gpus";
+  message: string;
+};
+export type SlotChoice = { ok: true; slot: Slot } | SlotFailure;
+export type SlotsChoice = { ok: true; slots: Slot[] } | SlotFailure;
 
 /**
  * First free slot, restricted to the preferred machine when the issue names one.
@@ -93,6 +97,21 @@ export function pickSlot(
   preferred: string | null,
   options: { automatic?: boolean } = {},
 ): SlotChoice {
+  const choice = pickSlots(slots, busyKeys, preferred, 1, options);
+  return choice.ok ? { ok: true, slot: choice.slots[0] as Slot } : choice;
+}
+
+/**
+ * `count` free slots on one machine checkout (an experiment's runs share one
+ * worktree), the first machine that has enough, in source order.
+ */
+export function pickSlots(
+  slots: readonly Slot[],
+  busyKeys: ReadonlySet<string>,
+  preferred: string | null,
+  count: number,
+  options: { automatic?: boolean } = {},
+): SlotsChoice {
   const usable = slots.filter((slot) => slot.mode !== "off" && (!options.automatic || slot.mode === "auto"));
   if (preferred !== null && slots.some((slot) => slot.machine === preferred) && slots.filter((slot) => slot.machine === preferred).every((slot) => slot.mode === "off")) {
     return { ok: false, reason: "machine-off", message: `The issue asks for ${preferred}, which is off. Set it to manual or auto with \`bb hypothesis machines set ${preferred} <mode>\`.` };
@@ -108,8 +127,33 @@ export function pickSlot(
     return { ok: false, reason: "machine-unknown", message: `The issue asks for machine "${preferred}", which has no connected checkout with GPUs.` };
   }
   if (candidates.length === 0) return { ok: false, reason: "no-gpus", message: "No connected machine reports a GPU." };
-  const free = candidates.find((slot) => !busyKeys.has(slot.key));
-  if (free) return { ok: true, slot: free };
+  // One group per checkout, in source order; a card is listed once per group.
+  const groups = new Map<string, Slot[]>();
+  for (const slot of candidates) {
+    const id = `${slot.hostId}\u0000${slot.path}`;
+    const group = groups.get(id) ?? [];
+    if (!group.some((other) => other.key === slot.key)) group.push(slot);
+    groups.set(id, group);
+  }
+  for (const group of groups.values()) {
+    const free = group.filter((slot) => !busyKeys.has(slot.key));
+    if (free.length >= count) return { ok: true, slots: free.slice(0, count) };
+  }
+  const largest = Math.max(...[...groups.values()].map((group) => group.length));
+  if (largest < count) {
+    return {
+      ok: false,
+      reason: "too-few-gpus",
+      message: `The issue asks for ${count} GPUs on one machine, but ${preferred === null ? "the largest machine has" : `${preferred} has`} ${largest}.`,
+    };
+  }
+  if (count > 1) {
+    return {
+      ok: false,
+      reason: preferred === null ? "all-busy" : "machine-busy",
+      message: `No ${preferred === null ? "machine" : preferred} has ${count} free GPUs right now.`,
+    };
+  }
   return preferred === null
     ? { ok: false, reason: "all-busy", message: `All ${new Set(candidates.map((slot) => slot.key)).size} GPU(s) are busy.` }
     : { ok: false, reason: "machine-busy", message: `Every GPU on ${preferred} is busy.` };

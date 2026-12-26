@@ -294,7 +294,8 @@ function IssueCard({ card, freeGpu, action, scope }: { card: Card; freeGpu: bool
       ) : null}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
         <span>@{card.author}</span>
-        {card.gpu !== null ? <span>{card.machine ? `${card.machine} · ` : ""}GPU {card.gpu}</span> : null}
+        {card.subproject ? <span className="rounded bg-muted px-1.5 font-medium text-foreground/80">{card.subproject}</span> : null}
+        {card.gpu !== null ? <span>{card.machine ? `${card.machine} · ` : ""}{card.gpus.length > 1 ? `GPUs ${card.gpus.join(", ")}` : `GPU ${card.gpu}`}</span> : null}
         {card.totalRuns > 0 ? <span>{card.activeRuns > 0 ? `${card.activeRuns} of ${card.totalRuns} runs active` : `${card.totalRuns} runs`}</span> : null}
         {card.column !== "running" ? <span>{budgetLabel(card.usedHours, card.budgetHours)}</span> : null}
       </div>
@@ -379,15 +380,21 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 const textareaClass =
   "flex min-h-[72px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
-function NewHypothesisDialog({ open, onOpenChange, scope }: { open: boolean; onOpenChange: (open: boolean) => void; scope: Scope }) {
+const EMPTY_FORM = { title: "", subproject: "", hypothesis: "", metric: "", successBar: "", baseline: "", budgetHours: "", gpus: "", notes: "" };
+
+function NewHypothesisDialog({ open, onOpenChange, scope, subprojects }: { open: boolean; onOpenChange: (open: boolean) => void; scope: Scope; subprojects: string[] }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const [submitting, setSubmitting] = useState(false);
-  const [form, setForm] = useState({ title: "", hypothesis: "", metric: "", successBar: "", baseline: "", budgetHours: "", notes: "" });
+  const [form, setForm] = useState(EMPTY_FORM);
   const set = (key: keyof typeof form) => (event: { target: { value: string } }) => setForm((current) => ({ ...current, [key]: event.target.value }));
   const budget = form.budgetHours.trim() === "" ? undefined : Number(form.budgetHours);
   const budgetInvalid = budget !== undefined && (!Number.isFinite(budget) || budget <= 0 || budget > 1000);
-  const ready = form.title.trim().length >= 3 && form.hypothesis.trim() && form.metric.trim() && form.successBar.trim() && !budgetInvalid;
+  const gpus = form.gpus.trim() === "" ? undefined : Number(form.gpus);
+  const gpusInvalid = gpus !== undefined && (!Number.isInteger(gpus) || gpus < 1 || gpus > 64);
+  const needsSubproject = subprojects.length > 0;
+  const ready =
+    form.title.trim().length >= 3 && form.hypothesis.trim() && form.metric.trim() && form.successBar.trim() && !budgetInvalid && !gpusInvalid && (!needsSubproject || form.subproject !== "");
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -401,13 +408,15 @@ function NewHypothesisDialog({ open, onOpenChange, scope }: { open: boolean; onO
         successBar: form.successBar,
         ...(form.baseline.trim() ? { baseline: form.baseline } : {}),
         ...(budget !== undefined ? { budgetHours: budget } : {}),
+        ...(gpus !== undefined ? { gpus } : {}),
+        ...(needsSubproject ? { subproject: form.subproject } : {}),
         ...(form.notes.trim() ? { notes: form.notes } : {}),
         ...scope,
       });
       toast.success(`Filed #${created.issue}. Approve it when it's ready to run.`, {
         action: { label: "Open", onClick: () => navigate.openUrl(created.url) },
       });
-      setForm({ title: "", hypothesis: "", metric: "", successBar: "", baseline: "", budgetHours: "", notes: "" });
+      setForm(EMPTY_FORM);
       onOpenChange(false);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -429,6 +438,18 @@ function NewHypothesisDialog({ open, onOpenChange, scope }: { open: boolean; onO
           <Field label="Title">
             <Input value={form.title} onChange={set("title")} placeholder="More MC samples for BALD improve F1" required />
           </Field>
+          {needsSubproject ? (
+            <Field label="Sub-project" hint="Its RESEARCH.md decides the commands, paths and environment.">
+              <select className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={form.subproject} onChange={set("subproject")} required aria-label="Sub-project">
+                <option value="">Pick a sub-project…</option>
+                {subprojects.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : null}
           <Field label="Hypothesis" hint="One falsifiable claim: what change, and what effect.">
             <textarea className={textareaClass} value={form.hypothesis} onChange={set("hypothesis")} required />
           </Field>
@@ -438,12 +459,15 @@ function NewHypothesisDialog({ open, onOpenChange, scope }: { open: boolean; onO
           <Field label="Success bar" hint="What counts as confirmed: comparison, threshold, seeds. Locked when an agent claims it.">
             <textarea className={textareaClass} value={form.successBar} onChange={set("successBar")} required />
           </Field>
-          <div className="grid gap-3 sm:grid-cols-[1fr_9rem]">
+          <div className="grid gap-3 sm:grid-cols-[1fr_7rem_5rem]">
             <Field label="Baseline (optional)">
               <Input value={form.baseline} onChange={set("baseline")} />
             </Field>
-            <Field label="Budget (hours)">
+            <Field label="Budget (GPU-h)">
               <Input value={form.budgetHours} onChange={set("budgetHours")} placeholder="48" inputMode="decimal" aria-invalid={budgetInvalid} />
+            </Field>
+            <Field label="GPUs">
+              <Input value={form.gpus} onChange={set("gpus")} placeholder="1" inputMode="numeric" aria-invalid={gpusInvalid} title="GPUs the experiment holds, all on one machine" />
             </Field>
           </div>
           <Field label="Notes (optional)" hint="Pointers, prior issues, things not to try.">
@@ -482,7 +506,7 @@ function ExperimentsBoard() {
     const out = Object.fromEntries(COLUMNS.map((column) => [column, [] as Card[]])) as Record<Column, Card[]>;
     const needle = filter.trim().toLowerCase();
     for (const card of board?.cards ?? []) {
-      if (needle && !`${card.issue} ${card.title} ${card.successBar ?? ""} ${card.verdict ?? ""}`.toLowerCase().includes(needle)) continue;
+      if (needle && !`${card.issue} ${card.title} ${card.successBar ?? ""} ${card.verdict ?? ""} ${card.subproject ?? ""}`.toLowerCase().includes(needle)) continue;
       out[card.column].push(card);
     }
     return out;
@@ -500,9 +524,14 @@ function ExperimentsBoard() {
         <p className="font-medium">{board.configured ? "The board could not read GitHub." : "Pick the research project first."}</p>
         {board.configured ? null : <p className="text-muted-foreground">Choose the bb project that holds your research repo in the picker above.</p>}
         <p className="text-muted-foreground">{board.error}</p>
-        <p className="text-muted-foreground">
-          Run <code>bb hypothesis doctor</code> in a thread for the full checklist.
-        </p>
+        {board.configured ? (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <AssistantButton kind="setup" scope={scopeOf(board)} variant="default" />
+            <span className="text-muted-foreground">
+              or run <code>bb hypothesis doctor</code> in a thread for the full checklist.
+            </span>
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -521,6 +550,8 @@ function ExperimentsBoard() {
         </div>
         <div className="ml-auto flex items-center gap-2">
           <Input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter…" className="h-8 w-44" aria-label="Filter hypotheses" />
+          <AssistantButton kind="setup" scope={scopeOf(board)} />
+          {board.cards.length > 0 ? <AssistantButton kind="quickstart" scope={scopeOf(board)} /> : null}
           <Button size="sm" onClick={() => setCreating(true)}>
             <Icon name="Plus" /> New hypothesis
           </Button>
@@ -528,6 +559,15 @@ function ExperimentsBoard() {
       </div>
       <MachineStrip board={board} action={action} />
       <GpuStrip board={board} />
+      {board.cards.length === 0 ? (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-dashed p-4 text-sm">
+          <div className="min-w-0 flex-1">
+            <p className="font-medium">No hypotheses yet.</p>
+            <p className="text-muted-foreground">Quick Start reads the repo, proposes a few simple first hypotheses (a baseline reproducibility check, a one-knob change) and files the ones you pick.</p>
+          </div>
+          <AssistantButton kind="quickstart" scope={scopeOf(board)} variant="default" />
+        </div>
+      ) : null}
       <div className="grid min-h-0 flex-1 auto-cols-[minmax(15rem,1fr)] grid-flow-col gap-3 overflow-x-auto pb-2">
         {COLUMNS.map((column) => (
           <section key={column} className="flex min-h-0 flex-col rounded-lg bg-muted/40 p-2" aria-label={COLUMN_TITLES[column].title}>
@@ -547,8 +587,53 @@ function ExperimentsBoard() {
           </section>
         ))}
       </div>
-      <NewHypothesisDialog open={creating} onOpenChange={setCreating} scope={scopeOf(board)} />
+      <NewHypothesisDialog open={creating} onOpenChange={setCreating} scope={scopeOf(board)} subprojects={board?.subprojects ?? []} />
     </div>
+  );
+}
+
+const ASSISTANTS = {
+  setup: {
+    rpc: "start_setup",
+    label: "Setup",
+    icon: "hypothesis/wrench",
+    hint: "Start an agent that checks this repo with bb hypothesis doctor, runs init, and writes RESEARCH.md with you. It asks before deciding what you know better.",
+  },
+  quickstart: {
+    rpc: "start_quickstart",
+    label: "Quick Start",
+    icon: "hypothesis/flask",
+    hint: "Start an agent that reads this repo and proposes a few simple, cheap first hypotheses, then files the ones you pick. It sets the repo up first if needed.",
+  },
+} as const;
+
+/** Start (or reopen) one of the project's assistant threads: Setup or Quick Start. */
+function AssistantButton({ kind, scope, variant = "outline" }: { kind: keyof typeof ASSISTANTS; scope: Scope; variant?: "outline" | "default" }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const navigate = useBbNavigate();
+  const [starting, setStarting] = useState(false);
+  const assistant = ASSISTANTS[kind];
+  return (
+    <HintButton
+      size="sm"
+      variant={variant}
+      disabled={starting}
+      hint={assistant.hint}
+      onClick={async () => {
+        setStarting(true);
+        try {
+          const result = await rpc.call(assistant.rpc, scope);
+          toast.success(result.message);
+          navigate.toThread(result.threadId);
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : String(error));
+        } finally {
+          setStarting(false);
+        }
+      }}
+    >
+      <Icon name={assistant.icon} /> {starting ? "Starting…" : assistant.label}
+    </HintButton>
   );
 }
 
@@ -615,9 +700,18 @@ function HypothesisSection({ threadId }: ExperimentalThreadContextCardProps) {
       <ThreadContextCardRow
         icon="Timer"
         label={`${hours(experiment.usedHours)} of ${experiment.budgetHours}h used`}
-        trailing={experiment.activeRuns > 0 ? `${experiment.activeRuns} running` : `${experiment.totalRuns} runs`}
+        trailing={
+          experiment.activeRuns > 0
+            ? `${experiment.activeRuns} running${experiment.queuedRuns > 0 ? `, ${experiment.queuedRuns} queued` : ""}`
+            : experiment.queuedRuns > 0
+              ? `${experiment.queuedRuns} queued`
+              : `${experiment.totalRuns} runs`
+        }
       />
-      {experiment.gpu !== null && experiment.status === "running" ? <ThreadContextCardRow icon="hypothesis/chip" label={`GPU ${experiment.gpu}`} /> : null}
+      {experiment.subproject ? <ThreadContextCardRow icon="hypothesis/folder" label={experiment.subproject} title="Sub-project" /> : null}
+      {experiment.gpu !== null && experiment.status === "running" ? (
+        <ThreadContextCardRow icon="hypothesis/chip" label={experiment.gpus.length > 1 ? `GPUs ${experiment.gpus.join(", ")}` : `GPU ${experiment.gpu}`} />
+      ) : null}
       {experiment.environment && !experiment.environment.endsWith(": ready") ? <ThreadContextCardRow icon="Package" label={experiment.environment} /> : null}
       {experiment.pushedBranch ? <ThreadContextCardRow icon="GitBranch" label={experiment.pushedBranch} /> : null}
     </>

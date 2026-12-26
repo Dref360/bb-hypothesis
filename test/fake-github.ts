@@ -46,6 +46,8 @@ export interface FakeState {
   issueState: "OPEN" | "CLOSED";
   /** What `gh issue list` returns. */
   listed: { number: number; updatedAt: string; labels: { name: string }[] }[];
+  /** RESEARCH.md files on the base branch, by repo-relative path. */
+  research: Record<string, string>;
   calls: { tool: string; args: string[]; cwd: string; stdin?: string }[];
 }
 
@@ -64,6 +66,7 @@ export function fakeGithub(overrides: Partial<FakeState> = {}) {
     listed: [],
     issueState: "OPEN",
     created: [],
+    research: { "RESEARCH.md": BAAL_RESEARCH },
     calls: [],
     ...overrides,
   };
@@ -78,9 +81,18 @@ export function fakeGithub(overrides: Partial<FakeState> = {}) {
       switch (args[0]) {
         case "remote": return ok("git@github.com:baal-org/baal.git\n");
         case "rev-parse": return ok(args[1] === "HEAD" ? "c0ffee1234567890\n" : "ba5e5ha1234567890\n");
-        case "show": return ok(BAAL_RESEARCH);
+        case "show": {
+          const path = (args[1] ?? "").slice((args[1] ?? "").indexOf(":") + 1);
+          const text = state.research[path];
+          return text === undefined ? fail(`fatal: path '${path}' does not exist`, 128) : ok(text);
+        }
+        case "grep": {
+          const rev = args[args.indexOf("--") - 1] ?? "";
+          const paths = Object.keys(state.research);
+          return paths.length === 0 ? { ...ok(), exitCode: 1 } : ok(paths.map((path) => `${rev}:${path}`).join("\n") + "\n");
+        }
         case "diff": return args[1] === "--cached" ? { ...ok(), exitCode: 1 } : ok(state.tracked.join("\n"));
-        case "ls-files": return ok(state.untracked.join("\n"));
+        case "ls-files": return args.includes("--cached") ? ok(Object.keys(state.research).join("\n")) : ok(state.untracked.join("\n"));
         case "add": case "commit": return ok();
         case "push": return state.pushFails ? fail("rejected: non-fast-forward") : ok();
       }

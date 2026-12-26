@@ -6,11 +6,13 @@ A hypothesis issue is a pre-registration: you commit to what you expect, how you
 
 | Field | Required | What to write |
 | --- | --- | --- |
+| **Sub-project** | when the repo has sub-projects | Which sub-project's `RESEARCH.md` the experiment uses. See [Sub-projects](./subprojects). |
 | **Hypothesis** | yes | One falsifiable claim: what change, and what effect you expect. |
 | **Metric and slice** | yes | The metric, and the evaluation slice it is measured on. |
 | **Success bar** | yes | The result that counts as *confirmed*. Include the comparison and the number of seeds. |
 | **Baseline** | no | The run, branch or config to compare against. Defaults to the base branch's default config. |
-| **Budget (experiment-hours)** | no | Total run time across all runs. Defaults to `default_budget_hours` in `RESEARCH.md` (48). |
+| **Budget (GPU-hours)** | no | Total run time across all runs, each run counting its time × the GPUs it uses. Defaults to `default_budget_hours` in `RESEARCH.md` (48). |
+| **GPUs** | no | GPUs the experiment holds, all on one machine (default 1, at most `maxGpusPerExperiment`). See [Several GPUs per experiment](./subprojects#several-gpus-per-experiment). |
 | **Notes** | no | Pointers, prior issues, things the agent should not try. |
 
 ## A good example
@@ -34,7 +36,7 @@ A hypothesis issue is a pre-registration: you commit to what you expect, how you
 - **One claim per issue.** "Mosaic and a bigger backbone help" cannot be refuted cleanly. File two.
 - **Name the slice.** "Accuracy" is ambiguous; "top-1 on `val/rare_classes`" is not.
 - **Make the bar a number with a comparison and seeds.** The agent cannot argue with "≥ +1.5 pts, mean of 3 seeds".
-- **Size the budget.** Seeds × runs × time per run, plus slack for a failed run. At 100% everything stops and the agent must report with what it has.
+- **Size the budget.** Seeds × runs × time per run × GPUs per run, plus slack for a failed run. At 100% everything stops and the agent must report with what it has.
 - **Say what is off-limits** in Notes, beyond what `RESEARCH.md` already protects.
 - **Search first.** `bb hypothesis ledger <words>` lists hypotheses that already have a verdict.
 

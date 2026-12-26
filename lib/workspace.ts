@@ -1,14 +1,15 @@
 // `doctor` and `init` against one research repo. Everything machine-specific
 // comes in through `RepoDeps`, so these run unchanged under tests.
 import type { ExecInput, ExecOutput } from "../contract.ts";
-import { FIELD, ISSUE_TEMPLATE_PATH, issueTemplate } from "./issue.ts";
+import { FIELD, ISSUE_TEMPLATE_PATH, issueTemplate, templateSubprojects } from "./issue.ts";
 import {
   parseGithubRemote,
   parseGpuSetting,
   parseNvidiaSmi,
   type GpuSlot,
 } from "./parse.ts";
-import { RESEARCH_FILE, parseResearchFile } from "./research.ts";
+import { RESEARCH_PATHSPECS, loadProfiles, profileNames, type Profile, type ProfilesResult } from "./profiles.ts";
+import { RESEARCH_FILE } from "./research.ts";
 import { LABELS, researchSkeleton } from "./templates.ts";
 
 export interface RepoTarget {
@@ -87,6 +88,16 @@ async function githubRepo(deps: RepoDeps): Promise<
     };
   }
   return { ok: true, repo };
+}
+
+/**
+ * Every RESEARCH.md in the checkout as it is now (committed or not), resolved
+ * into profiles. doctor, check and init read the working tree; claims read the base branch.
+ */
+export async function profilesInWorktree(deps: RepoDeps): Promise<ProfilesResult> {
+  const listed = await deps.exec({ tool: "git", args: ["ls-files", "--cached", "--others", "--exclude-standard", "--", ...RESEARCH_PATHSPECS] });
+  const paths = listed.exitCode === 0 ? listed.stdout.split(/\r?\n/) : [];
+  return loadProfiles([RESEARCH_FILE, ...paths], (path) => deps.readFile(path));
 }
 
 export async function resolveGpus(
@@ -255,36 +266,30 @@ export async function runDoctor(deps: RepoDeps): Promise<DoctorReport> {
     checks.push({ id: "labels", label: "labels", status: "skip", detail: "needs git and gh" });
   }
 
-  const research = await deps.readFile(RESEARCH_FILE);
-  if (research === null) {
+  const profiles = await profilesInWorktree(deps);
+  const names = profiles.ok && !profiles.implicit ? profileNames(profiles.profiles) : [];
+  if (!profiles.ok) {
+    const missing = profiles.errors.length === 1 && profiles.errors[0] === `${RESEARCH_FILE} not found.`;
     checks.push({
       id: "research",
       label: RESEARCH_FILE,
       status: "fail",
-      detail: "missing",
-      hint: "Run `bb hypothesis init`, then fill it in.",
+      detail: missing ? "missing" : profiles.errors.join(" "),
+      hint: missing ? "Run `bb hypothesis init`, then fill it in." : "Run `bb hypothesis check` for the full report.",
     });
   } else {
-    const parsed = parseResearchFile(research);
-    checks.push(
-      parsed.ok
-        ? {
-            id: "research",
-            label: RESEARCH_FILE,
-            status: parsed.warnings.length > 0 ? "warn" : "ok",
-            detail:
-              parsed.warnings.length > 0
-                ? parsed.warnings.join(" ")
-                : `valid; budget ${parsed.config.default_budget_hours}h, ${parsed.config.protected.length} protected glob(s)`,
-          }
-        : {
-            id: "research",
-            label: RESEARCH_FILE,
-            status: "fail",
-            detail: parsed.errors.join(" "),
-            hint: "Run `bb hypothesis check` for the full report.",
-          },
-    );
+    const first = profiles.profiles[0] as Profile;
+    checks.push({
+      id: "research",
+      label: RESEARCH_FILE,
+      status: profiles.warnings.length > 0 ? "warn" : "ok",
+      detail:
+        profiles.warnings.length > 0
+          ? profiles.warnings.join(" ")
+          : profiles.implicit
+            ? `valid; budget ${first.defaultBudgetHours}h, ${first.protected.length} protected glob(s)`
+            : `valid; ${names.length} sub-project(s): ${names.join(", ")}`,
+    });
   }
 
   const template = await deps.readFile(ISSUE_TEMPLATE_PATH);
@@ -300,15 +305,25 @@ export async function runDoctor(deps: RepoDeps): Promise<DoctorReport> {
     const missingFields = [FIELD.hypothesis, FIELD.metric, FIELD.successBar].filter(
       (label) => !template.includes(`label: ${label}`),
     );
+    // GitHub forms are static: the Sub-project dropdown must list what the RESEARCH.md files define.
+    const listed = templateSubprojects(template);
+    const stale =
+      names.length === 0
+        ? null
+        : listed === null
+          ? `has no ${FIELD.subproject} dropdown, but the repo has sub-projects (${names.join(", ")})`
+          : listed.join("\u0000") !== names.join("\u0000")
+            ? `its ${FIELD.subproject} dropdown lists ${listed.join(", ") || "nothing"}, but the RESEARCH.md files define ${names.join(", ")}`
+            : null;
     checks.push({
       id: "template",
       label: "issue template",
-      status: missingFields.length === 0 ? "ok" : "fail",
+      status: missingFields.length === 0 && stale === null ? "ok" : "fail",
       detail:
-        missingFields.length === 0
-          ? ISSUE_TEMPLATE_PATH
-          : `required fields renamed or removed: ${missingFields.join(", ")}`,
-      hint: missingFields.length === 0 ? undefined : "Run `bb hypothesis init --force` to restore it.",
+        missingFields.length > 0
+          ? `required fields renamed or removed: ${missingFields.join(", ")}`
+          : stale ?? (names.length > 0 ? `${ISSUE_TEMPLATE_PATH} (sub-projects: ${names.join(", ")})` : ISSUE_TEMPLATE_PATH),
+      hint: missingFields.length === 0 && stale === null ? undefined : "Run `bb hypothesis init --force` to regenerate it, then commit it.",
     });
   }
 
@@ -366,10 +381,12 @@ export async function runInit(deps: RepoDeps, options: InitOptions): Promise<Ini
     actions.push({ kind: "file", path: RESEARCH_FILE, result: "kept" });
   }
 
-  // The template is plugin-owned: --force restores it.
+  // The template is plugin-owned: --force restores it, with a Sub-project dropdown when the repo has sub-projects.
   const template = await deps.readFile(ISSUE_TEMPLATE_PATH);
   if (template === null || options.force) {
-    if (!options.dryRun) await deps.writeFile(ISSUE_TEMPLATE_PATH, issueTemplate());
+    const profiles = await profilesInWorktree(deps);
+    const names = profiles.ok && !profiles.implicit ? profileNames(profiles.profiles) : [];
+    if (!options.dryRun) await deps.writeFile(ISSUE_TEMPLATE_PATH, issueTemplate(names));
     actions.push({
       kind: "file",
       path: ISSUE_TEMPLATE_PATH,

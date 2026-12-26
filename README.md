@@ -10,14 +10,14 @@ What the plugin enforces, rather than asks for:
 
 - **Locked success bar.** The spec is snapshotted at claim time; an edit afterwards is flagged in the verdict.
 - **Protected evaluation.** A diff touching `RESEARCH.md`'s `protected` globs voids the verdict (`eval-violation`).
-- **A budget per issue.** The plugin launches every run itself (`hypothesis_run`), pinned to a GPU and tagged for Weights & Biases, sums their wall-clock time, warns at 75% and 90%, and stops everything at 100%.
+- **A budget per issue.** The plugin launches every run itself (`hypothesis_run`), pinned to the experiment's GPUs (queued when they are busy) and tagged for Weights & Biases, sums their GPU-hours, warns at 75% and 90%, and stops everything at 100%.
 - **A verdict on every issue.** An agent that goes quiet gets one reminder, then the issue is closed out as `inconclusive`; so is a thread that stays failed.
 
 ## Pieces
 
 | | |
 | --- | --- |
-| `RESEARCH.md` (in the research repo) | Commands, editable and protected paths, environment `setup`, shared `data_dir`, W&B project, default budget. Frontmatter is enforced; the prose goes to the agent. |
+| `RESEARCH.md` (in the research repo) | Commands, editable and protected paths, environment `setup`, shared `data_dir`, W&B project, default budget. Frontmatter is enforced; the prose goes to the agent. A monorepo can declare sub-projects, each with its own commands, paths and environment. |
 | `bb hypothesis …` | `doctor`, `init`, `check`, `claim`, `poll`, `release`, `status`, `projects`, `machines`, `env`, `ledger`, `cleanup`. See [skills/hypothesis/SKILL.md](skills/hypothesis/SKILL.md). |
 | Agent tools | `hypothesis_spec`, `hypothesis_run`, `hypothesis_runs`, `hypothesis_stop_run`, `hypothesis_report`, only in experiment threads. |
 | UI | The **Experiments** board in the sidebar, a **Hypothesis** section in each experiment thread's context card, and a badge on experiment rows. |
@@ -53,6 +53,8 @@ Then open **Experiments** in the bb sidebar and pick the research repo's project
 bb hypothesis doctor
 bb hypothesis init      # only for a repo that has no issue template, labels or RESEARCH.md yet
 ```
+
+Or click **Setup** on the board: an agent runs `doctor` and `init` in the project's checkout and writes `RESEARCH.md` with you, asking what it cannot tell from the code. It does not commit. To try the plugin quickly, click **Quick Start**: an agent proposes a few simple first hypotheses for the repo (setting it up first if needed) and files the ones you pick.
 
 From a terminal instead: `bb hypothesis projects use <project-id>` and `bb plugin config hypothesis set baseBranch <branch>`.
 

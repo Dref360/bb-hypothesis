@@ -17,6 +17,7 @@ function setup(overrides = {}, settings: Record<string, string | boolean | numbe
   const started: { runId: string; argv: string[]; env: Record<string, string>; cwd: string }[] = [];
   const killed: string[] = [];
   const sent: { threadId: string; text: string }[] = [];
+  const statuses = new Map<string, string>();
   let spawnCount = 0;
   /** How long ago the next run "started": lets tests spend budget instantly. */
   const clock = { startOffset: 0 };
@@ -29,7 +30,7 @@ function setup(overrides = {}, settings: Record<string, string | boolean | numbe
       threads: {
         spawn: async () => ({ id: `thr_${++spawnCount}` }),
         updatePluginMetadata: async () => ({}),
-        get: async ({ threadId }: { threadId: string }) => ({ id: threadId, environmentId: "env_1" }),
+        get: async ({ threadId }: { threadId: string }) => ({ id: threadId, environmentId: "env_1", status: statuses.get(threadId) ?? "active" }),
         stop: async () => ({ ok: true }),
         send: async ({ threadId, input }: { threadId: string; input: { text: string }[] }) => {
           sent.push({ threadId, text: input[0]?.text ?? "" });
@@ -60,7 +61,7 @@ function setup(overrides = {}, settings: Record<string, string | boolean | numbe
       return github.exec(input as never);
     },
   });
-  return { ...fake, github, runs, started, killed, sent, clock };
+  return { ...fake, github, runs, started, killed, sent, clock, statuses };
 }
 
 let dispose: (() => Promise<void>) | undefined;
@@ -121,20 +122,42 @@ describe("runs and budget", () => {
     expect(status.stdout).toMatch(/8\.2h\/8h\s+0 active/);
   });
 
-  it("allows one run at a time on the GPU by default, and the next once it finishes", async () => {
-    const { bb, harness, runs, started } = setup();
+  it("allows one run at a time on the GPU by default; the next waits in a queue and starts when it frees", async () => {
+    const { bb, harness, runs, started, sent, statuses } = setup();
     dispose = () => harness.lifecycle.dispose();
     await plugin(bb);
     await harness.behavior.runCli(["claim", "7"]);
     await harness.behavior.callAgentTool("hypothesis_run", { name: "seed0", args: ["x.py"] }, { threadId: "thr_1" });
-    const refused = await harness.behavior.callAgentTool("hypothesis_run", { name: "seed1", args: ["x.py"] }, { threadId: "thr_1" });
-    expect(text(refused)).toMatch(/GPU 0 is busy: i7-001-seed0 is running, and only 1 run may share a GPU/);
+    const queued = await harness.behavior.callAgentTool("hypothesis_run", { name: "seed1", args: ["x.py", "--seed", "1"] }, { threadId: "thr_1" });
+    expect(text(queued)).toMatch(/Queued q1 \(seed1\), position 1: GPU 0 is busy with i7-001-seed0/);
+    await harness.behavior.callAgentTool("hypothesis_run", { name: "seed2", args: ["x.py", "--seed", "2"] }, { threadId: "thr_1" });
     expect(started).toHaveLength(1);
+    expect(text(await harness.behavior.callAgentTool("hypothesis_runs", {}, { threadId: "thr_1" }))).toMatch(/q1 \(seed1\): queued #1.*q2 \(seed2\): queued #2/s);
 
+    // A queued run costs nothing, and can be cancelled.
+    expect(text(await harness.behavior.callAgentTool("hypothesis_stop_run", { runId: "q2" }, { threadId: "thr_1" }))).toMatch(/Cancelled queued run q2/);
+
+    // The monitor starts the next queued run once the GPU frees, and tells an idle agent.
     runs.set("i7-001-seed0", { ...runs.get("i7-001-seed0")!, state: "exited", exitCode: 0, endedAt: Date.now() });
-    const next = await harness.behavior.callAgentTool("hypothesis_run", { name: "seed1", args: ["x.py"] }, { threadId: "thr_1" });
-    expect(text(next)).toMatch(/Started i7-002-seed1/);
+    statuses.set("thr_1", "idle");
+    await harness.behavior.runSchedule("budget-monitor");
     expect(started).toHaveLength(2);
+    expect(started[1]).toMatchObject({ runId: "i7-002-seed1", argv: ["poetry", "run", "python", "x.py", "--seed", "1"], env: { CUDA_VISIBLE_DEVICES: "0" } });
+    const status = await harness.behavior.runCli(["status"]);
+    expect(status.stdout).toMatch(/1 active/);
+    expect(status.stdout).not.toMatch(/queued/);
+    expect(sent.at(-1)?.text).toMatch(/A run finished[\s\S]*Started from the queue: i7-002-seed1 \(seed1, GPU 0\)/);
+  });
+
+  it("checks the command and its params before queueing", async () => {
+    const { bb, harness } = setup();
+    dispose = () => harness.lifecycle.dispose();
+    await plugin(bb);
+    await harness.behavior.runCli(["claim", "7"]);
+    await harness.behavior.callAgentTool("hypothesis_run", { name: "a", args: ["x.py"] }, { threadId: "thr_1" });
+    expect(text(await harness.behavior.callAgentTool("hypothesis_run", { name: "b", args: [], command: "export" }, { threadId: "thr_1" }))).toMatch(/no `export` command/);
+    expect(text(await harness.behavior.callAgentTool("hypothesis_run", { name: "c", args: ["x.py"], params: { lr: "1" } }, { threadId: "thr_1" }))).toMatch(/no placeholder for `lr`/);
+    expect(text(await harness.behavior.callAgentTool("hypothesis_run", { name: "d", args: ["x.py"], gpus: 2 }, { threadId: "thr_1" }))).toMatch(/holds GPU 0, so a run cannot use 2/);
   });
 
   it("raising maxRunsPerGpu lets runs share the GPU up to the limit", async () => {

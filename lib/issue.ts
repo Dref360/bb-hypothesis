@@ -4,24 +4,32 @@
 import { DEFAULT_BUDGET_HOURS } from "./research.ts";
 
 export const ISSUE_TEMPLATE_PATH = ".github/ISSUE_TEMPLATE/hypothesis.yml";
+/** Most GPUs one experiment can ask for, whatever the plugin setting says. */
+export const MAX_GPUS_FIELD = 64;
 
 /** Field labels: the template and the parser must agree on these. */
 export const FIELD = {
+  subproject: "Sub-project",
   hypothesis: "Hypothesis",
   metric: "Metric and slice",
   successBar: "Success bar",
   baseline: "Baseline",
   budgetHours: "Budget (experiment-hours)",
+  gpus: "GPUs",
   notes: "Notes",
 } as const;
 
 export interface HypothesisSpec {
+  /** The profile to run with; null in a repo with a single RESEARCH.md. */
+  subproject: string | null;
   hypothesis: string;
   metric: string;
   successBar: string;
   baseline: string | null;
   /** null when the issue leaves it blank: use RESEARCH.md's default. */
   budgetHours: number | null;
+  /** GPUs the experiment holds; null means 1. */
+  gpus: number | null;
   notes: string | null;
 }
 
@@ -82,15 +90,27 @@ export function parseIssueBody(body: string): IssueParseResult {
       budgetHours = parsed;
     }
   }
+  let gpus: number | null = null;
+  const gpusText = value(FIELD.gpus);
+  if (gpusText !== null) {
+    const parsed = Number(gpusText.trim());
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_GPUS_FIELD) {
+      errors.push(`"${FIELD.gpus}" must be a whole number of GPUs between 1 and ${MAX_GPUS_FIELD}, got "${gpusText}".`);
+    } else {
+      gpus = parsed;
+    }
+  }
   if (errors.length > 0) return { ok: false, errors };
   return {
     ok: true,
     spec: {
+      subproject: value(FIELD.subproject)?.split("\n")[0]?.trim() ?? null,
       hypothesis,
       metric,
       successBar,
       baseline: value(FIELD.baseline),
       budgetHours,
+      gpus,
       notes: value(FIELD.notes),
     },
   };
@@ -100,17 +120,46 @@ export function parseIssueBody(body: string): IssueParseResult {
 export function issueBodyFrom(spec: HypothesisSpec): string {
   const field = (label: string, value: string | null) => `### ${label}\n\n${value?.trim() ? value.trim() : NO_RESPONSE}`;
   return [
+    ...(spec.subproject ? [field(FIELD.subproject, spec.subproject)] : []),
     field(FIELD.hypothesis, spec.hypothesis),
     field(FIELD.metric, spec.metric),
     field(FIELD.successBar, spec.successBar),
     field(FIELD.baseline, spec.baseline),
     field(FIELD.budgetHours, spec.budgetHours === null ? null : String(spec.budgetHours)),
+    ...(spec.gpus !== null ? [field(FIELD.gpus, String(spec.gpus))] : []),
     field(FIELD.notes, spec.notes),
   ].join("\n\n");
 }
 
-/** GitHub issue form (YAML). Labels it with `hypothesis` on creation. */
-export function issueTemplate(): string {
+/** Options the template's Sub-project dropdown lists, when the repo has sub-projects. */
+export function templateSubprojects(template: string): string[] | null {
+  const block = /- type: dropdown\n\s+id: subproject\n[\s\S]*?options:\n((?:\s+- .*\n?)+)/.exec(template);
+  if (block === null) return null;
+  return (block[1] ?? "")
+    .split("\n")
+    .map((line) => /^\s+- (.*)$/.exec(line)?.[1]?.trim().replace(/^"(.*)"$/, "$1") ?? "")
+    .filter(Boolean);
+}
+
+/**
+ * GitHub issue form (YAML). Labels it with `hypothesis` on creation. With
+ * sub-projects, the first field is a required dropdown of their names: GitHub
+ * forms are static, so `init --force` regenerates it when sub-projects change.
+ */
+export function issueTemplate(subprojects: readonly string[] = []): string {
+  const dropdown =
+    subprojects.length === 0
+      ? ""
+      : `  - type: dropdown
+    id: subproject
+    attributes:
+      label: ${FIELD.subproject}
+      description: The sub-project this hypothesis runs in. Its RESEARCH.md decides the commands, paths and environment.
+      options:
+${subprojects.map((name) => `        - ${JSON.stringify(name)}`).join("\n")}
+    validations:
+      required: true
+`;
   return `name: Hypothesis
 description: Pre-register a hypothesis for the experiment agent to test.
 title: "[H] "
@@ -122,7 +171,7 @@ body:
         State the claim and the bar **before** any run. The agent claims this issue only after it gets the \`approved\` label.
         Edits to the success bar after the agent claims the issue are flagged in the verdict.
         Search closed issues first: the idea may already have a verdict.
-  - type: textarea
+${dropdown}  - type: textarea
     id: hypothesis
     attributes:
       label: ${FIELD.hypothesis}
@@ -157,8 +206,16 @@ body:
     id: budget_hours
     attributes:
       label: ${FIELD.budgetHours}
-      description: Optional. Total run time allowed across all runs. Defaults to RESEARCH.md's default_budget_hours (${DEFAULT_BUDGET_HOURS}).
+      description: Optional. Total GPU-hours allowed across all runs (a run on 2 GPUs for 1 hour counts 2). Defaults to RESEARCH.md's default_budget_hours (${DEFAULT_BUDGET_HOURS}).
       placeholder: "${DEFAULT_BUDGET_HOURS}"
+    validations:
+      required: false
+  - type: input
+    id: gpus
+    attributes:
+      label: ${FIELD.gpus}
+      description: Optional. GPUs the experiment holds, all on one machine (default 1). Runs share them, and wait in a queue when they are all busy.
+      placeholder: "1"
     validations:
       required: false
   - type: textarea

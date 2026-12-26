@@ -15,9 +15,12 @@ import { registerExperiments } from "./experiments.ts";
 import { createHostClient } from "./host-client.ts";
 import { modeOf, parseMachineModes, type MachineMode, type Source } from "./lib/slots.ts";
 import { forgetProject, parseProjectList, selectProject, trackedProjects } from "./lib/projects.ts";
-import { RESEARCH_FILE, parseResearchFile } from "./lib/research.ts";
+import { FIELD } from "./lib/issue.ts";
+import { profileNames, type Profile } from "./lib/profiles.ts";
+import { RESEARCH_FILE } from "./lib/research.ts";
 import {
   InitError,
+  profilesInWorktree,
   runDoctor,
   runInit,
   type Check,
@@ -96,6 +99,12 @@ export default async function plugin(bb: BbPluginApi) {
       label: "Experiment runs allowed at once on one GPU",
       experimental_schema: z.number().int().min(1).max(8),
       default: 1,
+    },
+    maxGpusPerExperiment: {
+      type: "number",
+      label: "Most GPUs one experiment may hold (its issue's GPUs field)",
+      experimental_schema: z.number().int().min(1).max(64),
+      default: 8,
     },
     envMode: {
       type: "select",
@@ -283,12 +292,13 @@ export default async function plugin(bb: BbPluginApi) {
     useProject,
     dropProject,
     async experimentSettings() {
-      const { baseBranch, model, permissionMode, maxRunsPerGpu, envMode, sharedEnvDir } = await settings.get();
+      const { baseBranch, model, permissionMode, maxRunsPerGpu, maxGpusPerExperiment, envMode, sharedEnvDir } = await settings.get();
       return {
         baseBranch,
         model,
         permissionMode: permissionMode as "auto" | "accept-edits" | "full",
         maxRunsPerGpu,
+        maxGpusPerExperiment,
         envMode: envMode as "shared" | "per-worktree",
         sharedEnvDir,
       };
@@ -376,40 +386,49 @@ export default async function plugin(bb: BbPluginApi) {
           async run(input, ctx) {
             const target = await resolveTarget(input.options.project, ctx);
             const deps = await repoDeps(target, ctx.signal);
-            const text = await deps.readFile(RESEARCH_FILE);
-            if (text === null) {
-              throw new PluginCliError(`${RESEARCH_FILE} not found in ${target.path}.`, {
-                code: "research_missing",
-                hint: "Run `bb hypothesis init`.",
-              });
-            }
-            const parsed = parseResearchFile(text);
+            const result = await profilesInWorktree(deps);
             if (input.options.json) {
-              return { exitCode: parsed.ok ? 0 : 1, stdout: JSON.stringify(parsed) };
+              return { exitCode: result.ok ? 0 : 1, stdout: JSON.stringify(result) };
             }
-            if (!parsed.ok) {
+            if (!result.ok) {
+              if (result.errors.length === 1 && result.errors[0] === `${RESEARCH_FILE} not found.`) {
+                throw new PluginCliError(`${RESEARCH_FILE} not found in ${target.path}.`, {
+                  code: "research_missing",
+                  hint: "Run `bb hypothesis init`.",
+                });
+              }
               return {
                 exitCode: 1,
-                stderr: [`${RESEARCH_FILE} is invalid:`, ...parsed.errors.map((error) => `  ✗ ${error}`)].join("\n"),
+                stderr: [`${RESEARCH_FILE} is invalid:`, ...result.errors.map((error) => `  ✗ ${error}`), ...result.warnings.map((warning) => `  ! ${warning}`)].join("\n"),
               };
             }
-            const { config } = parsed;
-            const lines = [
-              `${RESEARCH_FILE} is valid.`,
-              `  train_cmd             ${config.train_cmd}`,
-              `  eval_cmd              ${config.eval_cmd ?? "(none: train_cmd evaluates)"}`,
-              `  editable              ${config.editable.join(", ")}`,
-              `  protected             ${config.protected.join(", ")}`,
-              `  wandb                 ${config.wandb_entity ? `${config.wandb_entity}/` : ""}${config.wandb_project}`,
-              `  default_budget_hours  ${config.default_budget_hours}`,
-              `  seeds                 ${config.seeds}`,
-              `  data_dir              ${config.data_dir ?? "(none)"}`,
-              `  setup                 ${config.setup.length === 0 ? "(none: runs use the machine's environment)" : config.setup.join(" ; ")}`,
-              `  env                   ${Object.keys(config.env).length === 0 ? "(none)" : Object.entries(config.env).map(([key, value]) => `${key}=${value}`).join(" ")}`,
-              `  authors               ${Object.keys(config.authors).length === 0 ? "(none; co-authors come from GitHub)" : Object.entries(config.authors).map(([login, who]) => `${login} → ${who}`).join("; ")}`,
-              `  body                  ${parsed.body.length} characters of agent instructions`,
-              ...parsed.warnings.map((warning) => `  ! ${warning}`),
+            const pairs = (record: Record<string, string>, none: string, arrow = "=") =>
+              Object.keys(record).length === 0 ? none : Object.entries(record).map(([key, value]) => `${key}${arrow}${value}`).join(arrow === "=" ? " " : "; ");
+            const describe = (profile: Profile) => [
+              ...Object.entries(profile.commands).map(([name, template], index) => {
+                const params = profile.placeholders[name] ?? [];
+                return `  ${(index === 0 ? "commands" : "").padEnd(20)}  ${name}: ${template}${params.length > 0 ? `  (params: ${params.join(", ")})` : ""}`;
+              }),
+              ...(profile.commands.eval === undefined ? [`  ${"".padEnd(20)}  (no eval: the training command evaluates)`] : []),
+              `  runs start in         ${profile.dir || "(repo root)"}`,
+              `  editable              ${profile.editable.join(", ")}`,
+              `  protected             ${profile.protected.join(", ")}`,
+              `  wandb                 ${profile.wandbEntity ? `${profile.wandbEntity}/` : ""}${profile.wandbProject}`,
+              `  default_budget_hours  ${profile.defaultBudgetHours}`,
+              `  seeds                 ${profile.seeds}`,
+              `  data_dir              ${profile.dataDir ?? "(none)"}`,
+              `  setup                 ${profile.setup.length === 0 ? "(none: runs use the machine's environment)" : `${profile.setup.join(" ; ")}  (in ${profile.setupDir || "the repo root"}; ${profile.envSuffix === null ? "the base environment" : `its own environment, .venv-${profile.envSuffix}`})`}`,
+              `  env                   ${pairs(profile.env, "(none)")}`,
+              `  authors               ${pairs(profile.authors, "(none; co-authors come from GitHub)", " → ")}`,
+              `  body                  ${profile.body.length} characters of agent instructions`,
             ];
+            const lines = result.implicit
+              ? [`${RESEARCH_FILE} is valid.`, ...describe(result.profiles[0] as Profile)]
+              : [
+                  `${result.profiles.length} sub-project(s) are valid. The issue form's ${FIELD.subproject} dropdown must list: ${profileNames(result.profiles).join(", ")}.`,
+                  ...result.profiles.flatMap((profile) => ["", `${profile.name}  (${profile.file})`, ...describe(profile)]),
+                ];
+            if (result.warnings.length > 0) lines.push("", ...result.warnings.map((warning) => `  ! ${warning}`));
             return { exitCode: 0, stdout: lines.join("\n") };
           },
         }),

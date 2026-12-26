@@ -36,7 +36,7 @@ describe("board columns", () => {
   });
 
   it("writes issue bodies the parser reads back", () => {
-    const spec = { hypothesis: "h", metric: "m", successBar: "s", baseline: null, budgetHours: 4, notes: "n\nmore" };
+    const spec = { subproject: null, hypothesis: "h", metric: "m", successBar: "s", baseline: null, budgetHours: 4, gpus: null, notes: "n\nmore" };
     expect(parseIssueBody(issueBodyFrom(spec))).toEqual({ ok: true, spec });
   });
 });

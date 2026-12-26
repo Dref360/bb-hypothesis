@@ -40,6 +40,7 @@ export default withMermaid(
           items: [
             { text: "Get started", link: "/guide/getting-started" },
             { text: "Write a hypothesis", link: "/guide/writing-hypotheses" },
+            { text: "Sub-projects, commands and GPUs", link: "/guide/subprojects" },
             { text: "Add machines to the pool", link: "/guide/machines" },
             { text: "Several research projects", link: "/guide/projects" },
           ],

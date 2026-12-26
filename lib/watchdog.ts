@@ -8,6 +8,8 @@ export interface QuietState {
   status: "running" | "reported" | "released";
   runs: readonly RunRecord[];
   envBuilding: boolean;
+  /** Runs waiting for a GPU; they start by themselves, so the agent may wait. */
+  queued?: number;
   /** When the agent was last reminded to report; null if never. */
   nudgedAt: number | null;
 }
@@ -26,6 +28,7 @@ export type IdleAction =
 export function onIdle(state: QuietState): IdleAction {
   if (state.status !== "running") return { kind: "ignore", reason: `already ${state.status}` };
   if (state.runs.some((run) => run.state === "running")) return { kind: "ignore", reason: "runs are active" };
+  if ((state.queued ?? 0) > 0) return { kind: "ignore", reason: "runs are queued" };
   if (state.envBuilding) return { kind: "ignore", reason: "the environment is building" };
   if (state.nudgedAt === null) return { kind: "nudge" };
   const nudgedAt = state.nudgedAt;

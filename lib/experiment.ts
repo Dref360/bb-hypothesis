@@ -4,11 +4,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ExecInput, ExecOutput } from "../contract.ts";
-import { formatHours, runRecordSchema, usedHours, type RunRecord } from "./budget.ts";
+import { commandPlaceholders, formatHours, queuedRunSchema, runRecordSchema, usedHours, type RunRecord } from "./budget.ts";
 import { envStateSchema } from "./envsetup.ts";
 import { matchesAny } from "./glob.ts";
-import { parseIssueBody, type HypothesisSpec } from "./issue.ts";
-import { RESEARCH_FILE, parseResearchFile, type ResearchConfig } from "./research.ts";
+import { FIELD, parseIssueBody, type HypothesisSpec } from "./issue.ts";
+import { RESEARCH_PATHSPECS, loadProfiles, profileByName, profileNames, type Profile, type ProfilesResult } from "./profiles.ts";
+import { RESEARCH_FILE } from "./research.ts";
 
 export const VERDICTS = ["confirmed", "refuted", "inconclusive"] as const;
 export type Verdict = (typeof VERDICTS)[number];
@@ -70,11 +71,13 @@ export const metadataSchema = z.object({
   title: z.string(),
   author: z.object({ login: z.string(), coAuthor: z.string().nullable() }),
   spec: z.object({
+    subproject: z.string().nullable().default(null),
     hypothesis: z.string(),
     metric: z.string(),
     successBar: z.string(),
     baseline: z.string().nullable(),
     budgetHours: z.number().nullable(),
+    gpus: z.number().int().nullable().default(null),
     notes: z.string().nullable(),
   }),
   specHash: z.string(),
@@ -123,8 +126,66 @@ export const metadataSchema = z.object({
   /** Budget fractions already announced to the agent (0.75, 0.9). */
   warned: z.array(z.number()).default([]),
   exhaustedAt: z.number().nullable().default(null),
+  // Sub-projects and named commands.
+  /** The profile the claim runs with; null for a repo with a single RESEARCH.md. */
+  subproject: z.string().nullable().default(null),
+  /** Repo-relative folder runs start in; "" is the worktree root. */
+  dir: z.string().default(""),
+  /** Command name → template. Records from before named commands use trainCmd and evalCmd. */
+  commands: z.record(z.string(), z.string()).default({}),
+  /** Repo-relative folder the setup commands run in. */
+  setupDir: z.string().default(""),
+  /** null: the base environment; otherwise the profile's own (see lib/profiles.ts). */
+  envSuffix: z.string().nullable().default(null),
+  // Multi-GPU claims and the run queue.
+  /** Every GPU index the claim holds, on `machine`; `gpu` is the first. */
+  gpus: z.array(z.number().int()).default([]),
+  /** Identity of each held GPU, in the order of `gpus`. */
+  gpuKeys: z.array(z.string()).default([]),
+  /** Runs waiting for a free GPU. */
+  queue: z.array(queuedRunSchema).default([]),
+  queueSeq: z.number().int().default(0),
 });
 export type ExperimentMetadata = z.infer<typeof metadataSchema>;
+
+/** The claim's commands, also for records written before named commands. */
+export function commandsOf(meta: Pick<ExperimentMetadata, "commands" | "trainCmd" | "evalCmd">): Record<string, string> {
+  if (Object.keys(meta.commands).length > 0) return meta.commands;
+  return { ...(meta.trainCmd ? { train: meta.trainCmd } : {}), ...(meta.evalCmd ? { eval: meta.evalCmd } : {}) };
+}
+
+/** GPU indices the claim holds, also for records written before multi-GPU claims. */
+export function heldGpus(meta: Pick<ExperimentMetadata, "gpus" | "gpu">): number[] {
+  return meta.gpus.length > 0 ? meta.gpus : meta.gpu === null ? [] : [meta.gpu];
+}
+
+/** Every RESEARCH.md at a commit, resolved into profiles. */
+export async function profilesAtCommit(deps: ExperimentDeps, cwd: string, sha: string): Promise<ProfilesResult> {
+  // `git grep -l ''` lists exactly the matching files at the commit, however large the repo; exit 1 means none.
+  const listed = await deps.exec({ tool: "git", args: ["grep", "-l", "-I", "-e", "", sha, "--", ...RESEARCH_PATHSPECS], cwd });
+  if (listed.exitCode !== 0 && listed.exitCode !== 1) {
+    throw new ExperimentError(`git grep failed: ${firstLine(listed.stderr) || `exit ${listed.exitCode}`}`, "git_failed");
+  }
+  const paths = listed.stdout.split(/\r?\n/).map((line) => line.trim().replace(`${sha}:`, "")).filter(Boolean);
+  return loadProfiles(paths, async (path) => {
+    const shown = await deps.exec({ tool: "git", args: ["show", `${sha}:${path}`], cwd });
+    return shown.exitCode === 0 ? shown.stdout : null;
+  });
+}
+
+/** The profile an issue runs with, or why there is none. */
+export function chooseProfile(result: Extract<ProfilesResult, { ok: true }>, subproject: string | null, where: string): Profile {
+  if (result.implicit) return result.profiles[0] as Profile;
+  const names = profileNames(result.profiles);
+  if (subproject === null) {
+    throw new ExperimentError(`${where} does not name a sub-project. This repo has: ${names.join(", ")}.`, "bad_issue", `Edit the issue's "${FIELD.subproject}" field, or run \`bb hypothesis init --force\` if the form lacks it.`);
+  }
+  const profile = profileByName(result.profiles, subproject);
+  if (profile === undefined) {
+    throw new ExperimentError(`${where} names sub-project "${subproject}", which the base branch does not have. This repo has: ${names.join(", ")}.`, "bad_issue", `Edit the issue's "${FIELD.subproject}" field.`);
+  }
+  return profile;
+}
 
 export function specHash(spec: HypothesisSpec): string {
   const canonical = JSON.stringify([spec.hypothesis, spec.metric, spec.successBar].map((part) => part.trim()));
@@ -193,14 +254,19 @@ export interface ClaimInput {
   repoPath: string;
   issue: number;
   baseBranch: string;
+  /** The GPU the claim holds; `gpus` overrides it for a multi-GPU claim. */
   gpu: number | null;
+  /** Every GPU index the claim holds, first one first. */
+  gpus?: number[];
+  /** Most GPUs one issue may ask for (the maxGpusPerExperiment setting). */
+  maxGpus?: number;
   requireApproval: boolean;
   dryRun: boolean;
 }
 
 export interface ClaimPlan {
   metadata: ExperimentMetadata;
-  research: { config: ResearchConfig; body: string };
+  research: { profile: Profile; body: string };
   issue: IssueView;
   /** Problems that block a real claim but not a dry run. */
   warnings: string[];
@@ -250,18 +316,23 @@ export async function planClaim(deps: ExperimentDeps, input: ClaimInput): Promis
   }
 
   const baseSha = (await run(deps, "git", cwd, ["rev-parse", "--verify", `${input.baseBranch}^{commit}`])).trim();
-  const researchText = await deps.exec({ tool: "git", args: ["show", `${baseSha}:${RESEARCH_FILE}`], cwd });
-  if (researchText.exitCode !== 0) {
-    throw new ExperimentError(`${RESEARCH_FILE} is not committed on ${input.baseBranch}.`, "research_missing", "Commit it, or set the plugin's baseBranch to the branch that has it.");
+  const profiles = await profilesAtCommit(deps, cwd, baseSha);
+  if (!profiles.ok) {
+    if (profiles.errors.length === 1 && profiles.errors[0] === `${RESEARCH_FILE} not found.`) {
+      throw new ExperimentError(`${RESEARCH_FILE} is not committed on ${input.baseBranch}.`, "research_missing", "Commit it, or set the plugin's baseBranch to the branch that has it.");
+    }
+    throw new ExperimentError(`${RESEARCH_FILE} on ${input.baseBranch} is invalid: ${profiles.errors.join(" ")}`, "research_invalid", "Run `bb hypothesis check` for the full report.");
   }
-  const research = parseResearchFile(researchText.stdout);
-  if (!research.ok) {
-    throw new ExperimentError(`${RESEARCH_FILE} on ${input.baseBranch} is invalid: ${research.errors.join(" ")}`, "research_invalid");
+  const spec = parsed.spec;
+  const profile = chooseProfile(profiles, spec.subproject, where);
+  const wantGpus = spec.gpus ?? 1;
+  if (input.maxGpus !== undefined && wantGpus > input.maxGpus) {
+    throw new ExperimentError(`${where} asks for ${wantGpus} GPUs; at most ${input.maxGpus} are allowed per experiment.`, "too_many_gpus", "Lower the issue's GPUs field, or raise the plugin's maxGpusPerExperiment setting.");
   }
+  const held = input.gpus ?? (input.gpu === null ? [] : [input.gpu]);
 
   const me = (await run(deps, "gh", cwd, ["api", "user", "--jq", ".login"])).trim();
-  const coAuthor = await coAuthorFor(deps, cwd, issue.author.login, me, research.config.authors);
-  const spec = parsed.spec;
+  const coAuthor = await coAuthorFor(deps, cwd, issue.author.login, me, profile.authors);
   const metadata: ExperimentMetadata = {
     v: 1,
     repo,
@@ -273,11 +344,11 @@ export async function planClaim(deps: ExperimentDeps, input: ClaimInput): Promis
     specHash: specHash(spec),
     baseBranch: input.baseBranch,
     baseSha,
-    budgetHours: spec.budgetHours ?? research.config.default_budget_hours,
-    seeds: research.config.seeds,
-    editable: research.config.editable,
-    protected: research.config.protected,
-    gpu: input.gpu,
+    budgetHours: spec.budgetHours ?? profile.defaultBudgetHours,
+    seeds: profile.seeds,
+    editable: profile.editable,
+    protected: profile.protected,
+    gpu: held[0] ?? null,
     claimNonce: deps.nonce(),
     claimedAt: deps.now(),
     claimedBy: me,
@@ -286,15 +357,15 @@ export async function planClaim(deps: ExperimentDeps, input: ClaimInput): Promis
     reportedAt: null,
     commentUrl: null,
     pushedBranch: null,
-    trainCmd: research.config.train_cmd,
-    evalCmd: research.config.eval_cmd ?? null,
-    wandbProject: research.config.wandb_project,
-    wandbEntity: research.config.wandb_entity ?? null,
-    runEnv: research.config.env,
-    setup: research.config.setup,
+    trainCmd: profile.commands.train ?? "",
+    evalCmd: profile.commands.eval ?? null,
+    wandbProject: profile.wandbProject,
+    wandbEntity: profile.wandbEntity,
+    runEnv: profile.env,
+    setup: profile.setup,
     repoPath: input.repoPath,
     envState: null,
-    dataDir: research.config.data_dir === undefined ? null : research.config.data_dir.startsWith("/") ? research.config.data_dir : `${input.repoPath.replace(/\/+$/, "")}/${research.config.data_dir}`,
+    dataDir: profile.dataDir === null ? null : profile.dataDir.startsWith("/") ? profile.dataDir : `${input.repoPath.replace(/\/+$/, "")}/${profile.dataDir}`,
     nudgedAt: null,
     failedAt: null,
     failureMessage: null,
@@ -305,8 +376,18 @@ export async function planClaim(deps: ExperimentDeps, input: ClaimInput): Promis
     runs: [],
     warned: [],
     exhaustedAt: null,
+    subproject: profile.name,
+    dir: profile.dir,
+    commands: profile.commands,
+    setupDir: profile.setupDir,
+    envSuffix: profile.envSuffix,
+    gpus: held,
+    gpuKeys: [],
+    queue: [],
+    queueSeq: 0,
   };
-  return { metadata, research: { config: research.config, body: research.body }, issue, warnings };
+  if (spec.subproject !== null && profiles.implicit) warnings.push(`the issue names sub-project "${spec.subproject}", but this repo has a single ${RESEARCH_FILE}; the field is ignored.`);
+  return { metadata, research: { profile, body: profile.body }, issue, warnings };
 }
 
 /**
@@ -322,7 +403,8 @@ export async function claimOnGithub(deps: ExperimentDeps, cwd: string, meta: Exp
     "",
     `- Success bar locked at claim (spec hash \`${meta.specHash}\`): edits after this point are flagged in the verdict.`,
     `- Base: \`${meta.baseBranch}\` @ \`${meta.baseSha.slice(0, 10)}\``,
-    `- Budget: ${meta.budgetHours} experiment-hours${meta.gpu === null ? "" : ` · GPU ${meta.gpu}`}`,
+    `- Budget: ${meta.budgetHours} experiment-hours${gpuPhrase(heldGpus(meta), " · ")}`,
+    ...(meta.subproject !== null ? [`- Sub-project: \`${meta.subproject}\``] : []),
   ].join("\n");
   await run(deps, "gh", cwd, ["issue", "comment", number, "--repo", meta.repo, "--body-file", "-"], body);
   const after = await viewIssue(deps, cwd, meta.repo, meta.issue);
@@ -349,13 +431,41 @@ function quote(text: string): string {
   return text.split(/\r?\n/).map((line) => `> ${line}`).join("\n");
 }
 
+/** "GPU 0", "GPUs 0, 1", or "" with no GPU. */
+export function gpuPhrase(gpus: readonly number[], prefix = ""): string {
+  if (gpus.length === 0) return "";
+  return `${prefix}${gpus.length === 1 ? "GPU" : "GPUs"} ${gpus.join(", ")}`;
+}
+
+function commandList(meta: ExperimentMetadata): string {
+  return Object.entries(commandsOf(meta))
+    .map(([name, template]) => {
+      const params = commandPlaceholders(template);
+      return `   - \`${name}\`: \`${template}\`${params.length > 0 ? ` (params: ${params.map((param) => `\`${param}\``).join(", ")})` : ""}`;
+    })
+    .join("\n");
+}
+
+function gpuRule(gpus: readonly number[], perGpu: number): string {
+  if (gpus.length === 0) return "";
+  const queue = "When no GPU is free, `hypothesis_run` queues the run and the plugin starts it as soon as one frees up; a queued run costs nothing until it starts, and `hypothesis_stop_run` cancels it.";
+  if (gpus.length === 1) {
+    return perGpu === 1
+      ? ` **One run at a time** on your GPU (${gpus[0]}): run seeds and arms one after another. ${queue}`
+      : ` At most **${perGpu} runs at once** on your GPU (${gpus[0]}). ${queue}`;
+  }
+  return ` You hold **GPUs ${gpus.join(", ")}**. A run gets one GPU unless you pass \`gpus\` (for multi-GPU training); at most ${perGpu} run${perGpu === 1 ? "" : "s"} share a GPU. ${queue} Use the GPUs in parallel: queue every seed and arm you need.`;
+}
+
 export function experimentPrompt(meta: ExperimentMetadata, researchBody: string, limits: { maxRunsPerGpu?: number } = {}): string {
   const perGpu = limits.maxRunsPerGpu ?? 1;
   const spec = meta.spec;
+  const gpus = heldGpus(meta);
+  const where = meta.dir ? `\`${meta.dir}/\` of your worktree` : "your worktree";
   return `You are the experiment agent for GitHub issue #${meta.issue} in ${meta.repo}: "${meta.title}" (${meta.issueUrl}).
 
 A researcher pre-registered the hypothesis below. Your job is to test it honestly and report a verdict. A refuted hypothesis is a successful experiment.
-
+${meta.subproject !== null ? `\nThis hypothesis belongs to the **${meta.subproject}** sub-project${meta.dir ? `: runs start in \`${meta.dir}/\`` : ""}. Paths below are relative to the repo root.\n` : ""}
 ## Pre-registered spec (locked at claim; do not reinterpret it)
 
 **Hypothesis**
@@ -371,8 +481,10 @@ ${spec.baseline ? `\n**Baseline**\n${quote(spec.baseline)}\n` : ""}${spec.notes 
 
 1. **Protected paths. Do not modify:** ${meta.protected.map((glob) => `\`${glob}\``).join(", ")}. Any change to them, committed or not, fails the issue automatically with \`eval-violation\`, whatever the results say.
 2. **Editable paths:** ${meta.editable.map((glob) => `\`${glob}\``).join(", ")}. Stay inside them. Put new scripts and result files under \`hypothesis/${meta.issue}/\`.
-3. **Launch every run with \`hypothesis_run\`**, smoke tests included. It fills \`train_cmd\` (\`${meta.trainCmd}\`)${meta.evalCmd ? ` or \`eval_cmd\` (\`${meta.evalCmd}\`)` : ""} with your arguments in place of \`{config}\`, runs it without a shell in your worktree${meta.gpu === null ? "" : ` on GPU ${meta.gpu}`}, logs to \`hypothesis/${meta.issue}/runs/<run-id>/\`, and tags Weights & Biases runs with \`issue-${meta.issue}\`. Runs started any other way are not counted as evidence. ${meta.gpu === null ? "" : perGpu === 1 ? "**One run at a time** on your GPU: \`hypothesis_run\` refuses while a run is active, so run seeds and arms one after another and launch the next when you are told a run finished. " : `At most **${perGpu} runs at once** on your GPU; \`hypothesis_run\` refuses beyond that. `}Poll with \`hypothesis_runs\`; stop a run with \`hypothesis_stop_run\`.${meta.setup.length > 0 ? " The plugin builds the Python environment (\`{env}\`) itself from RESEARCH.md's \`setup\`; do not create virtualenvs or install packages yourself. If \`hypothesis_run\` says the environment is still building, wait a few minutes and call it again; setup time is not charged to your budget." : ""}
-4. **Budget: ${meta.budgetHours} experiment-hours**, the summed wall-clock time of every run. It is enforced: you get warnings at 75% and 90%, new runs are refused at 100%, and running ones are stopped. If you run out without a clear answer, the verdict is \`inconclusive\`.
+3. **Launch every run with \`hypothesis_run\`**, smoke tests included. Its \`command\` picks one of RESEARCH.md's commands (default \`train\`):
+${commandList(meta)}
+   Your \`args\` replace \`{config}\`, one word per item, and \`params\` fill the named placeholders. The plugin runs the command without a shell in ${where}${gpus.length > 0 ? ` on ${gpuPhrase(gpus)}` : ""}, logs to \`hypothesis/${meta.issue}/runs/<run-id>/\`, and tags Weights & Biases runs with \`issue-${meta.issue}\`. Runs started any other way are not counted as evidence.${gpuRule(gpus, perGpu)} Poll with \`hypothesis_runs\`; stop a run with \`hypothesis_stop_run\`.${meta.setup.length > 0 ? " The plugin builds the Python environment (\`{env}\`) itself from RESEARCH.md's \`setup\`; do not create virtualenvs or install packages yourself. If \`hypothesis_run\` says the environment is still building, wait a few minutes and call it again; setup time is not charged to your budget." : ""}
+4. **Budget: ${meta.budgetHours} experiment-hours**, the summed wall-clock time of every run times the GPUs it uses. It is enforced: you get warnings at 75% and 90%, new runs are refused at 100%, and running ones are stopped. If you run out without a clear answer, the verdict is \`inconclusive\`.
 5. **Seeds:** run every arm with at least ${meta.seeds} seeds unless the success bar says otherwise, and report each seed.
 6. **Verdict is mechanical.** \`confirmed\` only if the success bar is met exactly as written. \`refuted\` if it clearly is not. \`inconclusive\` if the budget ran out or the difference is within seed noise. Do not move the bar, pick favourable seeds, or change the metric.
 7. **Evidence:** have your scripts write raw results (e.g. JSON) under \`$HYPOTHESIS_RUN_DIR\` (also \`{run_dir}\` in the command), so they are committed with the report.
@@ -510,6 +622,7 @@ export function verdictComment(meta: ExperimentMetadata, report: ReportInput, ou
     lines.push(`- Commit \`${outcome.commitSha.slice(0, 10)}\` was **not pushed**: ${outcome.pushError ?? "unknown error"}`);
   }
   lines.push(`- Base: \`${meta.baseBranch}\` @ \`${meta.baseSha.slice(0, 10)}\` · bb thread \`${threadId}\``);
+  if (meta.subproject !== null) lines.push(`- Sub-project: \`${meta.subproject}\``);
   if (outcome.skippedFiles.length > 0) {
     lines.push(`- Not committed (larger than ${MAX_COMMIT_FILE_BYTES / 1_000_000} MB): ${outcome.skippedFiles.slice(0, 20).map((path) => `\`${path}\``).join(", ")}`);
   }
